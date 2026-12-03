@@ -62,7 +62,6 @@ class IBridgeCommandHandler {
     virtual void on_set_theme(std::string_view theme) = 0;
     virtual void on_set_locale(std::string_view locale) = 0;
     virtual void on_open_context_menu(int screen_x, int screen_y) = 0;
-    virtual void on_resize_panel(int /*height_dip*/) {}
     virtual void on_resize_settings_window(int /*height_dip*/) {}
     virtual void on_open_log_directory() {}
     virtual void on_check_for_update() {}
@@ -70,8 +69,6 @@ class IBridgeCommandHandler {
     virtual void on_request_connected_applications() {}
     virtual void on_browse_excluded_program() {}
     virtual void on_request_traffic_history() {}
-    // Page acknowledged consuming a traffic frame; keeps the host's liveness watchdog honest.
-    virtual void on_traffic_frame_ack() {}
 };
 
 using WebMessageSender = std::function<void(std::string_view json)>;

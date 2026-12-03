@@ -20,12 +20,7 @@ bool DataLivenessMonitor::CollectorRecoveryAllowed(Clock::time_point now) const 
     return now - *collector_recovery_at_ >= policy_.recovery_cooldown;
 }
 
-bool DataLivenessMonitor::PageRecoveryAllowed(Clock::time_point now) const noexcept {
-    if (!page_recovery_at_.has_value()) {
-        return true;
-    }
-    return now - *page_recovery_at_ >= policy_.recovery_cooldown;
-}
+// (collector recovery cooldown is checked via CollectorRecoveryAllowed)
 
 std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
     const DataLivenessObservation& observation) {
@@ -39,10 +34,6 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
         collector_restart_issued_ = false;
         etw_seen_active_ = false;
         etw_inactive_since_.reset();
-        page_tracking_ = false;
-        page_stall_logged_ = false;
-        page_reload_issued_ = false;
-        last_ack_at_.reset();
     }
     collector_streaming_ = observation.collector_streaming;
     if (observation.collector_streaming) {
@@ -125,47 +116,6 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
         }
     }
 
-    const bool page_observable =
-        observation.webview_ready && observation.collector_streaming && !collector_stall_logged_;
-    if (!page_observable) {
-        page_tracking_ = false;
-        page_stall_logged_ = false;
-        page_reload_issued_ = false;
-        last_ack_at_.reset();
-        return actions;
-    }
-
-    if (!page_tracking_ && observation.frames_delivered) {
-        page_tracking_ = true;
-        last_ack_at_ = now;
-    }
-
-    if (observation.page_acks > last_page_acks_) {
-        last_page_acks_ = observation.page_acks;
-        last_ack_at_ = now;
-        if (page_stall_logged_) {
-            actions.push_back(DataLivenessAction::PageStallCleared);
-            page_stall_logged_ = false;
-            page_reload_issued_ = false;
-        }
-        page_tracking_ = false;
-        return actions;
-    }
-
-    if (!page_tracking_ || !last_ack_at_.has_value()) {
-        return actions;
-    }
-
-    const auto ack_age = now - *last_ack_at_;
-    if (ack_age >= policy_.page_stall_log && !page_stall_logged_) {
-        actions.push_back(DataLivenessAction::PageStallDetected);
-        page_stall_logged_ = true;
-    }
-    if (ack_age >= policy_.page_stall_reload && !page_reload_issued_ && PageRecoveryAllowed(now)) {
-        actions.push_back(DataLivenessAction::WebViewReloadRequested);
-        page_reload_issued_ = true;
-        page_recovery_at_ = now;
-    }
     return actions;
 }
 

@@ -49,7 +49,6 @@ enum class WebCommandType : std::uint8_t {
     SetTheme,
     SetLocale,
     OpenContextMenu,
-    ResizePanel,
     ResizeSettingsWindow,
     OpenLogDirectory,
     CheckForUpdate,
@@ -57,7 +56,6 @@ enum class WebCommandType : std::uint8_t {
     RequestConnectedApplications,
     BrowseExcludedProgram,
     RequestTrafficHistory,
-    TrafficFrameAck,
     Unknown,
 };
 

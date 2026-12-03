@@ -15,6 +15,8 @@
 #include "network_flow_monitor/host/platform/system_telemetry_sampler.h"
 #include "network_flow_monitor/host/platform/taskbar_speed_window.h"
 #include "network_flow_monitor/host/platform/win32_window.h"
+#include "network_flow_monitor/host/surface/native_monitor_surface.h"
+#include "network_flow_monitor/host/surface/settings_loading_surface.h"
 #include "network_flow_monitor/host/webview/webview_controller.h"
 
 #include <atomic>
@@ -35,6 +37,7 @@ struct ProductHostOptions {
     platform::StartupRegistrationOptions startup_options;
     bool enable_dev_tools{false};
     std::wstring dev_server_url; // Optional: e.g. L"http://localhost:5173"
+    std::function<std::shared_ptr<webview::IWebViewController>()> settings_webview_factory;
 };
 
 // NOLINTNEXTLINE(misc-multiple-inheritance)
@@ -85,8 +88,8 @@ class ProductHost : public platform::IWindowEventListener,
     void on_surface_pointer_up(surface::ScreenPoint point) override;
     void on_surface_pointer_cancel() override;
     void on_surface_clock_tick(std::chrono::milliseconds elapsed) override;
+    void on_surface_right_click(surface::ScreenPoint point) override;
     void on_surface_outside_click() override;
-    // IBridgeCommandHandler implementation
     void on_show_monitor() override;
     void on_hide_monitor() override;
     void on_set_pin(bool pinned) override;
@@ -103,7 +106,7 @@ class ProductHost : public platform::IWindowEventListener,
     void on_set_theme(std::string_view theme) override;
     void on_set_locale(std::string_view locale) override;
     void on_open_context_menu(int screen_x, int screen_y) override;
-    void on_resize_panel(int height_dip) override;
+    void on_resize_panel(int height_dip);
     void on_resize_settings_window(int height_dip) override;
     void on_open_log_directory() override;
     void on_check_for_update() override;
@@ -111,10 +114,6 @@ class ProductHost : public platform::IWindowEventListener,
     void on_request_connected_applications() override;
     void on_browse_excluded_program() override;
     void on_request_traffic_history() override;
-    void on_traffic_frame_ack() override;
-    [[nodiscard]] std::shared_ptr<bridge::INativeBridge> bridge() const noexcept {
-        return native_bridge_;
-    }
     [[nodiscard]] std::shared_ptr<lifecycle::CollectorCompanion> collector() const noexcept {
         return collector_companion_;
     }
@@ -127,6 +126,16 @@ class ProductHost : public platform::IWindowEventListener,
     [[nodiscard]] bridge::SurfaceKind last_published_surface() const noexcept {
         return last_published_surface_;
     }
+    [[nodiscard]] bool has_settings_webview() const noexcept {
+        return settings_webview_ != nullptr;
+    }
+    [[nodiscard]] bool is_settings_loading() const noexcept {
+        return settings_surface_visible_ && !settings_webview_loaded_;
+    }
+    [[nodiscard]] std::chrono::milliseconds settings_reclaim_remaining() const noexcept {
+        return settings_reclaim_remaining_;
+    }
+    static constexpr std::chrono::milliseconds kSettingsWebViewReclaimGracePeriod{60'000};
     [[nodiscard]] platform::ContextMenuOptions build_context_menu_options(
         surface::ScreenPoint screen_point,
         LANGID system_ui_language = GetUserDefaultUILanguage()) const;
@@ -135,29 +144,35 @@ class ProductHost : public platform::IWindowEventListener,
     void apply_coordinator_state();
     void ensure_window_presentation();
     void publish_surface_state();
+    void sync_native_surface_config();
+    void sync_native_surface_height();
     void push_traffic_history_to_settings(bool force);
     void warm_executable_icons();
     void evaluate_data_liveness();
     void ensure_settings_window();
     void create_settings_webview();
     void close_settings_window();
+    void reclaim_settings_webview();
     void apply_settings_window_chrome();
+    void sync_settings_loading_options() noexcept;
     void apply_taskbar_monitor_config();
     void broadcast_to_all_bridges(const std::function<void(bridge::INativeBridge&)>& fn);
+    [[nodiscard]] bool resolve_dark_mode() const noexcept;
+    [[nodiscard]] std::optional<surface::ClientPointPx> screen_to_client_px(
+        surface::ScreenPoint point) const noexcept;
     [[nodiscard]] std::filesystem::path log_directory_path() const;
     void write_diagnostic_log(config::LogLevel level, std::string_view message) const noexcept;
 
     ProductHostOptions options_;
     std::unique_ptr<platform::Win32Window> window_;
     std::unique_ptr<coordinator::DockCapsuleCoordinator> coordinator_;
-    std::shared_ptr<webview::IWebViewController> webview_;
-    std::shared_ptr<bridge::NativeBridge> native_bridge_;
+    std::unique_ptr<surface::NativeMonitorSurface> native_surface_;
 
     std::unique_ptr<platform::Win32Window> settings_window_;
     std::unique_ptr<platform::IWindowEventListener> settings_listener_;
+    surface::SettingsLoadingSurface settings_loading_surface_;
     std::shared_ptr<webview::IWebViewController> settings_webview_;
     std::shared_ptr<bridge::NativeBridge> settings_bridge_;
-
     std::shared_ptr<bridge::BridgeDispatcher> bridge_dispatcher_;
     std::shared_ptr<lifecycle::CollectorCompanion> collector_companion_;
     std::unique_ptr<platform::AppUpdater> app_updater_;
@@ -170,6 +185,7 @@ class ProductHost : public platform::IWindowEventListener,
     bool is_initialized_{false};
     bool is_shutting_down_{false};
     bool settings_surface_visible_{false};
+    bool settings_webview_loaded_{false};
     std::string settings_active_route_{"general"};
     int settings_height_dip_{260};
     bridge::SurfaceKind last_published_surface_{bridge::SurfaceKind::Capsule};
@@ -177,6 +193,7 @@ class ProductHost : public platform::IWindowEventListener,
         coordinator::PresentationState::CapsuleVisible};
     std::chrono::milliseconds collapse_bounds_remaining_{0};
     std::chrono::milliseconds panel_shrink_bounds_remaining_{0};
+    std::chrono::milliseconds settings_reclaim_remaining_{0};
     std::chrono::milliseconds watchdog_elapsed_{0};
     std::chrono::milliseconds history_persist_elapsed_{0};
     std::chrono::milliseconds history_push_cooldown_{0};
@@ -190,14 +207,10 @@ class ProductHost : public platform::IWindowEventListener,
     mutable platform::RotatingFileLogger logger_;
     std::string last_logged_collector_error_;
     std::uint64_t last_logged_dropped_packets_{0};
-    // Traffic-pipeline liveness: frames accepted from the collector, acknowledgements consumed by
-    // the page, and whether frames were forwarded to the page since the last evaluation.
+    // Traffic-pipeline liveness: frames accepted from the collector.
     std::atomic<std::uint64_t> frames_received_{0};
-    std::atomic<std::uint64_t> page_frame_acks_{0};
     lifecycle::DataLivenessMonitor liveness_monitor_;
-    bool frames_delivered_since_poll_{false};
 };
-
 } // namespace nfm::host::app
 
 #endif // NETWORK_FLOW_MONITOR_HOST_APP_PRODUCT_HOST_H

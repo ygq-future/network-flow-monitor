@@ -167,6 +167,9 @@ bool Win32Window::create(IWindowEventListener* listener) {
     if (config_.topmost) {
         ex_style |= WS_EX_TOPMOST;
     }
+    if (config_.layered_native_surface) {
+        ex_style |= WS_EX_LAYERED;
+    }
     hwnd_ = CreateWindowExW(ex_style, config_.class_name.c_str(), config_.title.c_str(), style,
                             config_.initial_x, config_.initial_y, config_.initial_width,
                             config_.initial_height, nullptr, nullptr, instance, this);
@@ -175,7 +178,7 @@ bool Win32Window::create(IWindowEventListener* listener) {
         return false;
     }
 
-    if (config_.frameless) {
+    if (config_.frameless && !config_.layered_native_surface) {
         const int glass_extent = config_.transparent_backdrop ? -1 : 1;
         MARGINS margins{.cxLeftWidth = glass_extent,
                         .cxRightWidth = glass_extent,
@@ -341,12 +344,25 @@ void Win32Window::set_click_through(bool click_through) {
     if (click_through_enabled_ == effective) {
         return;
     }
-    click_through_enabled_ = effective;
+    apply_click_through_ex_style(effective);
+}
+
+void Win32Window::apply_click_through_ex_style(bool want_click_through) noexcept {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    click_through_enabled_ = want_click_through;
     LONG_PTR ex_style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-    if (effective) {
-        ex_style |= static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+    const LONG_PTR toggle_mask = config_.layered_native_surface
+                                     ? static_cast<LONG_PTR>(WS_EX_TRANSPARENT)
+                                     : static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+    if (want_click_through) {
+        ex_style |= toggle_mask;
     } else {
-        ex_style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+        ex_style &= ~toggle_mask;
+    }
+    if (config_.layered_native_surface) {
+        ex_style |= static_cast<LONG_PTR>(WS_EX_LAYERED);
     }
     SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex_style);
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
@@ -940,11 +956,17 @@ LRESULT CALLBACK Win32Window::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
         }
         if (!self->surface_pointer_inside_) {
             self->surface_pointer_inside_ = true;
+            if (self->config_.layered_native_surface || !self->config_.tool_window) {
+                TRACKMOUSEEVENT tracking{.cbSize = sizeof(TRACKMOUSEEVENT),
+                                         .dwFlags = TME_LEAVE,
+                                         .hwndTrack = hwnd,
+                                         .dwHoverTime = HOVER_DEFAULT};
+                TrackMouseEvent(&tracking);
+            }
             if (self->listener_ != nullptr) {
                 self->listener_->on_surface_pointer_enter();
             }
         }
-        GetCursorPos(&point);
         const bool left_pressed = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
         if (self->surface_button_down_ && !left_pressed) {
             self->surface_button_down_ = false;
@@ -982,6 +1004,14 @@ LRESULT CALLBACK Win32Window::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
         }
         if (GetCapture() == hwnd) {
             ReleaseCapture();
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        POINT point{};
+        if (GetCursorPos(&point) != FALSE && self->listener_ != nullptr) {
+            self->listener_->on_surface_right_click(
+                surface::ScreenPoint{.x_px = point.x, .y_px = point.y});
         }
         return 0;
     }
@@ -1036,19 +1066,7 @@ LRESULT CALLBACK Win32Window::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
                     if (self->has_logical_hit_bounds_ && !self->surface_button_down_) {
                         const bool want_click_through = !inside;
                         if (self->click_through_enabled_ != want_click_through) {
-                            self->click_through_enabled_ = want_click_through;
-                            LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                            if (want_click_through) {
-                                ex_style |=
-                                    static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
-                            } else {
-                                ex_style &=
-                                    ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
-                            }
-                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
-                            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                                             SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                            self->apply_click_through_ex_style(want_click_through);
                         }
                     }
                     {
@@ -1133,6 +1151,26 @@ LRESULT CALLBACK Win32Window::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
             break;
         }
         return 0;
+    }
+    case WM_ERASEBKGND: {
+        if (self->config_.frameless && !self->config_.layered_native_surface &&
+            !self->config_.transparent_backdrop) {
+            return 1;
+        }
+        break;
+    }
+    case WM_PAINT: {
+        if (self->listener_ != nullptr && self->listener_->on_window_paint(hwnd)) {
+            return 0;
+        }
+        break;
+    }
+    case WM_KEYDOWN: {
+        if (wparam == VK_ESCAPE && !self->config_.tool_window && self->listener_ != nullptr) {
+            self->listener_->on_window_close_requested();
+            return 0;
+        }
+        break;
     }
     case WM_SIZE: {
         const int width = LOWORD(lparam);

@@ -15,9 +15,6 @@ enum class DataLivenessAction : std::uint8_t {
     CollectorStallCleared,
     CollectorUnavailable,
     CollectorRestartRequested,
-    PageStallDetected,
-    PageStallCleared,
-    WebViewReloadRequested,
 };
 
 struct DataLivenessPolicy {
@@ -28,10 +25,7 @@ struct DataLivenessPolicy {
     std::chrono::milliseconds collector_down_restart{10000};
     // The collector itself reports ETW inactivity through the status frame.
     std::chrono::milliseconds etw_inactive_restart{3000};
-    // Page: the UI acknowledges the traffic frames it receives.
-    std::chrono::milliseconds page_stall_log{5000};
-    std::chrono::milliseconds page_stall_reload{10000};
-    // Shared back-off so a recovery loop cannot spin (restart / reload storms).
+    // Back-off so a recovery loop cannot spin into restart storms.
     std::chrono::milliseconds recovery_cooldown{60000};
 };
 
@@ -43,18 +37,12 @@ struct DataLivenessObservation {
     std::uint64_t frames_received{0};
     // Last collector status reported an active ETW session.
     bool etw_active{true};
-    // The main WebView2 surface can receive messages.
-    bool webview_ready{false};
-    // Monotonic count of traffic-frame acknowledgements posted by the page.
-    std::uint64_t page_acks{0};
-    // Frames were forwarded to the page since the previous observation.
-    bool frames_delivered{false};
     // The host still needs traffic data (it is not shutting down), so a missing collector is a
     // fault rather than an intentional stop.
     bool collector_expected{false};
 };
 
-// Distinguishes "the collector stopped producing traffic" from "the UI stopped consuming it".
+// Monitors whether the collector is actively delivering traffic frames and ETW events.
 // Evaluated from the surface clock (UI thread), which keeps running while the traffic pipeline is
 // frozen, so a stalled pipeline always yields a log line and a bounded recovery attempt.
 class DataLivenessMonitor {
@@ -69,8 +57,6 @@ class DataLivenessMonitor {
 
   private:
     [[nodiscard]] bool CollectorRecoveryAllowed(
-        std::chrono::steady_clock::time_point now) const noexcept;
-    [[nodiscard]] bool PageRecoveryAllowed(
         std::chrono::steady_clock::time_point now) const noexcept;
 
     DataLivenessPolicy policy_;
@@ -87,15 +73,7 @@ class DataLivenessMonitor {
 
     std::optional<std::chrono::steady_clock::time_point> collector_down_since_;
     bool collector_down_logged_{false};
-
-    std::optional<std::chrono::steady_clock::time_point> last_ack_at_;
-    std::uint64_t last_page_acks_{0};
-    bool page_tracking_{false};
-    bool page_stall_logged_{false};
-    bool page_reload_issued_{false};
-    std::optional<std::chrono::steady_clock::time_point> page_recovery_at_;
 };
-
 } // namespace nfm::host::lifecycle
 
 #endif // NETWORK_FLOW_MONITOR_HOST_LIFECYCLE_DATA_LIVENESS_MONITOR_H

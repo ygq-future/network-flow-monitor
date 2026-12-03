@@ -12,6 +12,10 @@
 #include "network_flow_monitor/host/platform/taskbar_speed_window.h"
 #include "network_flow_monitor/host/platform/webview2_environment.h"
 #include "network_flow_monitor/host/platform/win32_window.h"
+#include "network_flow_monitor/host/surface/monitor_surface_model.h"
+#include "network_flow_monitor/host/surface/native_monitor_surface.h"
+#include "network_flow_monitor/host/surface/surface_animation.h"
+#include "network_flow_monitor/host/webview/webview_controller.h"
 
 #include "test_headless_runtime.h"
 #include <algorithm>
@@ -156,8 +160,9 @@ void CheckEnumMappings(TestContext& context) {
                   "Parse toggleMaximizeWindow");
     context.Check(parse_web_command_type("toggleMaximize") == WebCommandType::ToggleMaximizeWindow,
                   "Parse toggleMaximize");
-    context.Check(parse_web_command_type("resizePanel") == WebCommandType::ResizePanel,
-                  "Parse resizePanel");
+    context.Check(parse_web_command_type("resizeSettingsWindow") ==
+                      WebCommandType::ResizeSettingsWindow,
+                  "Parse resizeSettingsWindow");
     context.Check(parse_web_command_type("openLogDirectory") == WebCommandType::OpenLogDirectory,
                   "Parse openLogDirectory");
     context.Check(parse_web_command_type("checkForUpdate") == WebCommandType::CheckForUpdate,
@@ -3161,15 +3166,9 @@ const Clock::time_point kOrigin = Clock::time_point{} + seconds{60};
 }
 
 [[nodiscard]] DataLivenessObservation StreamingFrame(Clock::time_point now, std::uint64_t frames) {
-    return DataLivenessObservation{.now = now,
-                                   .collector_streaming = true,
-                                   .frames_received = frames,
-                                   .etw_active = true,
-                                   .webview_ready = true,
-                                   .page_acks = 0,
-                                   .frames_delivered = false};
+    return DataLivenessObservation{
+        .now = now, .collector_streaming = true, .frames_received = frames, .etw_active = true};
 }
-
 void TestCollectorStallEscalation(TestContext& context) {
     DataLivenessMonitor monitor;
     context.Check(monitor.Observe(StreamingFrame(kOrigin, 0)).empty(),
@@ -3239,39 +3238,6 @@ void TestEtwInactiveRestart(TestContext& context) {
                   "sustained inactive ETW report restarts the collector");
 }
 
-void TestPageAckStall(TestContext& context) {
-    DataLivenessMonitor monitor;
-    struct PageCounts {
-        std::uint64_t frames{0};
-        std::uint64_t acks{0};
-    };
-    auto delivered = [](Clock::time_point now, PageCounts counts) {
-        auto observation = StreamingFrame(now, counts.frames);
-        observation.page_acks = counts.acks;
-        observation.frames_delivered = true;
-        return observation;
-    };
-    context.Check(monitor.Observe(delivered(kOrigin, {.frames = 1})).empty(),
-                  "first delivered frame starts page tracking");
-    context.Check(monitor.Observe(delivered(kOrigin + seconds{2}, {.frames = 3})).empty(),
-                  "page stall below the log threshold is quiet");
-    context.Check(Has(monitor.Observe(delivered(kOrigin + seconds{5}, {.frames = 6})),
-                      DataLivenessAction::PageStallDetected),
-                  "missing acknowledgements are reported after five seconds");
-    context.Check(!Has(monitor.Observe(delivered(kOrigin + seconds{9}, {.frames = 10})),
-                       DataLivenessAction::WebViewReloadRequested),
-                  "no reload before the reload threshold");
-    context.Check(Has(monitor.Observe(delivered(kOrigin + seconds{10}, {.frames = 11})),
-                      DataLivenessAction::WebViewReloadRequested),
-                  "missing acknowledgements reload the surface after ten seconds");
-    context.Check(!Has(monitor.Observe(delivered(kOrigin + seconds{11}, {.frames = 12})),
-                       DataLivenessAction::WebViewReloadRequested),
-                  "reload is requested once per episode");
-    context.Check(Has(monitor.Observe(delivered(kOrigin + seconds{12}, {.frames = 13, .acks = 1})),
-                      DataLivenessAction::PageStallCleared),
-                  "acknowledgement clears the page stall");
-}
-
 void TestNoFalsePositivesWithoutStream(TestContext& context) {
     DataLivenessMonitor monitor;
     bool quiet = true;
@@ -3281,31 +3247,12 @@ void TestNoFalsePositivesWithoutStream(TestContext& context) {
             .collector_streaming = false,
             .frames_received = 0,
             .etw_active = false,
-            .webview_ready = true,
-            .page_acks = 0,
-            .frames_delivered = false,
         };
         if (!monitor.Observe(observation).empty()) {
             quiet = false;
         }
     }
     context.Check(quiet, "a stopped collector never reports a traffic stall");
-}
-
-void TestPageStallSuppressedWhileCollectorStalled(TestContext& context) {
-    DataLivenessMonitor monitor;
-    auto delivered = [](Clock::time_point now, std::uint64_t frames) {
-        auto observation = StreamingFrame(now, frames);
-        observation.frames_delivered = true;
-        return observation;
-    };
-    static_cast<void>(monitor.Observe(delivered(kOrigin, 1)));
-    const auto stalled = monitor.Observe(delivered(kOrigin + seconds{3}, 1));
-    context.Check(Has(stalled, DataLivenessAction::CollectorStallDetected),
-                  "collector stall is reported first");
-    const auto later = monitor.Observe(delivered(kOrigin + seconds{8}, 1));
-    context.Check(!Has(later, DataLivenessAction::PageStallDetected),
-                  "a stalled collector does not reveal itself as a page stall");
 }
 
 void TestCollectorDownRestart(TestContext& context) {
@@ -3353,15 +3300,425 @@ int Run() {
     TestCollectorStallEscalation(context);
     TestRestartCooldown(context);
     TestEtwInactiveRestart(context);
-    TestPageAckStall(context);
     TestNoFalsePositivesWithoutStream(context);
-    TestPageStallSuppressedWhileCollectorStalled(context);
     TestCollectorDownRestart(context);
     return context.failures();
 }
 
 } // namespace
 } // namespace host_liveness_suite
+
+// === native_monitor_surface_suite ===
+namespace native_monitor_surface_suite {
+namespace {
+
+class TestContext {
+  public:
+    void Check(bool condition, std::string_view name) {
+        if (!condition) {
+            std::cerr << "Case failed: " << name << '\n';
+            ++failures_;
+        }
+    }
+
+    [[nodiscard]] int failures() const noexcept {
+        return failures_;
+    }
+
+  private:
+    int failures_{};
+};
+
+void TestCubicBezierAndAnimatedFloat(TestContext& context) {
+    using namespace nfm::host::surface;
+    context.Check(std::fabs(kEasePanelOut.evaluate(0.0F)) < 1e-4F, "bezier starts at 0");
+    context.Check(std::fabs(kEasePanelOut.evaluate(1.0F) - 1.0F) < 1e-4F, "bezier ends at 1");
+    const float mid = kEasePanelOut.evaluate(0.5F);
+    context.Check(mid > 0.7F && mid < 0.99F, "ease-out progresses faster in first half");
+
+    AnimatedFloat track(0.0F);
+    track.animate_to(
+        FloatTransitionSpec{.target = 100.0F, .duration_ms = 200.0F, .curve = kEasePanelOut});
+    context.Check(track.is_active(), "animation activates");
+    context.Check(track.advance(100.0F), "advancing mid-way mutates value");
+    const float interrupted_value = track.value();
+    context.Check(interrupted_value > 50.0F && interrupted_value < 100.0F,
+                  "mid-flight value is smoothly interpolated");
+
+    // Mid-flight retargeting resumes from current position without jumping.
+    track.animate_to(
+        FloatTransitionSpec{.target = 0.0F, .duration_ms = 200.0F, .curve = kEasePanelOut});
+    context.Check(std::fabs(track.value() - interrupted_value) < 1e-3F,
+                  "retargeting preserves current position without teleporting");
+    static_cast<void>(track.advance(200.0F));
+    context.Check(!track.is_active() && std::fabs(track.value()) < 1e-3F,
+                  "animation settles cleanly at new target");
+}
+
+void TestCapsuleRateMappingParity(TestContext& context) {
+    using namespace nfm::host::surface;
+    context.Check(calculate_rate_fill_percent(RateFillInput{.bytes_per_sec = 0.0}) == 0.0,
+                  "zero rate maps to 0%");
+    const double low_pct =
+        calculate_rate_fill_percent(RateFillInput{.bytes_per_sec = 5.0 * 1024.0});
+    context.Check(low_pct > 1.4 && low_pct < 1.6, "5 KB/s maps linearly to ~1.5%");
+    const double one_mb_pct = calculate_rate_fill_percent(RateFillInput{
+        .bytes_per_sec = 1024.0 * 1024.0,
+        .reference_ceiling_bytes_per_sec = 10.0 * 1024.0 * 1024.0,
+    });
+    context.Check(one_mb_pct > 25.0 && one_mb_pct < 40.0, "1 MB/s against 10 MB/s ceiling is ~1/3");
+
+    double smoothed = smooth_capsule_rate(
+        CapsuleRateSample{.previous_smoothed_rate = 0.0, .raw_sample_rate = 100000.0});
+    context.Check(smoothed == 80000.0, "attack alpha is 0.8");
+    smoothed = smooth_capsule_rate(
+        CapsuleRateSample{.previous_smoothed_rate = smoothed, .raw_sample_rate = 0.0});
+    context.Check(std::fabs(smoothed - 28000.0) < 1.0, "release alpha is 0.65");
+    context.Check(smooth_capsule_rate(CapsuleRateSample{.previous_smoothed_rate = 3000.0,
+                                                        .raw_sample_rate = 0.0}) == 0.0,
+                  "low decay snaps cleanly to 0");
+}
+
+void TestPanelFlipOrderingAndHeightScaling(TestContext& context) {
+    using namespace nfm::host::surface;
+    using namespace nfm::host::bridge;
+    using namespace nfm::host::coordinator;
+
+    MonitorSurfaceModel model;
+    nfm::config::AppConfig cfg{};
+    cfg.ranking.top_n = 5;
+    model.set_config(cfg, SurfacePresentationOptions{
+                              .dark_mode = true,
+                              .chinese_locale = true,
+                              .reduced_motion = false,
+                          });
+    model.on_collector_status(CollectorStatusDto{.etw_session_active = true, .state = "Running"});
+
+    RankingSnapshotDto snap1{
+        .seq = 1,
+        .status = "Ready",
+        .total_download_bytes_per_sec = 4'000'000,
+        .total_upload_bytes_per_sec = 500'000,
+        .applications =
+            {
+                RankingAppDto{
+                    .id = "app-a", .display_name = "Alpha", .download_bytes_per_sec = 3'000'000},
+                RankingAppDto{
+                    .id = "app-b", .display_name = "Beta", .download_bytes_per_sec = 1'000'000},
+            },
+    };
+    model.on_ranking_snapshot(snap1);
+    model.set_surface_state(SurfaceVisibilityState{
+        .presentation = PresentationState::PanelVisible,
+        .pinned = false,
+        .dock_side = nfm::config::DockSide::Right,
+    });
+    context.Check(model.desired_panel_height_dip() == 104,
+                  "2 app rows produce 32 + 64 + 8 = 104 DIP height");
+
+    static_cast<void>(model.advance(std::chrono::milliseconds{400}));
+
+    RankingSnapshotDto snap2 = snap1;
+    snap2.seq = 2;
+    snap2.applications = {
+        RankingAppDto{.id = "app-b", .display_name = "Beta", .download_bytes_per_sec = 5'000'000},
+        RankingAppDto{.id = "app-a", .display_name = "Alpha", .download_bytes_per_sec = 2'000'000},
+        RankingAppDto{.id = "app-c", .display_name = "Gamma", .download_bytes_per_sec = 800'000},
+    };
+    model.on_ranking_snapshot(snap2);
+    context.Check(model.desired_panel_height_dip() == 136,
+                  "3 app rows expand target height to 136 DIP");
+    context.Check(model.has_active_animations(), "rank swap and height change trigger animations");
+
+    static_cast<void>(model.advance(std::chrono::milliseconds{100}));
+    const auto mid_frame = model.build_frame(DipSize{.width = 340.0F, .height = 136.0F});
+    context.Check(mid_frame.panel.rect.height > 104.0F && mid_frame.panel.rect.height < 136.0F,
+                  "panel height interpolates smoothly between 104 and 136 DIP");
+    context.Check(mid_frame.panel.rows.size() == 3U, "all 3 rows present");
+    if (mid_frame.panel.rows.size() == 3U) {
+        context.Check(mid_frame.panel.rows[0].y_dip > 0.0F && mid_frame.panel.rows[0].y_dip < 32.0F,
+                      "promoted row interpolates smoothly upward during FLIP");
+        context.Check(mid_frame.panel.rows[1].y_dip > 0.0F && mid_frame.panel.rows[1].y_dip < 32.0F,
+                      "demoted row interpolates smoothly downward during FLIP");
+    }
+
+    static_cast<void>(model.advance(std::chrono::milliseconds{300}));
+    const auto settled = model.build_frame(DipSize{.width = 340.0F, .height = 136.0F});
+    context.Check(std::fabs(settled.panel.rect.height - 136.0F) < 0.1F,
+                  "panel height settles at 136 DIP");
+    if (settled.panel.rows.size() == 3U) {
+        context.Check(std::fabs(settled.panel.rows[0].y_dip - 0.0F) < 0.1F,
+                      "promoted row settles at y=0");
+        context.Check(std::fabs(settled.panel.rows[1].y_dip - 32.0F) < 0.1F,
+                      "demoted row settles at y=32");
+        context.Check(std::fabs(settled.panel.rows[2].y_dip - 64.0F) < 0.1F,
+                      "new row settles at y=64");
+    }
+}
+
+void TestPanelButtonInteractionAndCollapseUnmount(TestContext& context) {
+    using namespace nfm::host::surface;
+    using namespace nfm::host::coordinator;
+
+    MonitorSurfaceModel model;
+    model.set_surface_state(SurfaceVisibilityState{
+        .presentation = PresentationState::PanelVisible,
+        .pinned = false,
+        .dock_side = nfm::config::DockSide::Right,
+    });
+    static_cast<void>(model.advance(std::chrono::milliseconds{400}));
+
+    const auto frame = model.build_frame(DipSize{.width = 340.0F, .height = 80.0F});
+    const DipPoint pin_center{
+        .x = frame.panel.pin_button_rect.left + (frame.panel.pin_button_rect.width * 0.5F),
+        .y = frame.panel.pin_button_rect.top + (frame.panel.pin_button_rect.height * 0.5F),
+    };
+    const DipPoint settings_center{
+        .x =
+            frame.panel.settings_button_rect.left + (frame.panel.settings_button_rect.width * 0.5F),
+        .y =
+            frame.panel.settings_button_rect.top + (frame.panel.settings_button_rect.height * 0.5F),
+    };
+
+    context.Check(model.on_pointer_down(pin_center) == SurfaceHitTarget::PinButton,
+                  "pointer down hits pin button");
+    context.Check(model.on_pointer_up(pin_center) == SurfaceInteractionAction::TogglePin,
+                  "paired pin click emits TogglePin");
+    context.Check(model.on_pointer_down(settings_center) == SurfaceHitTarget::SettingsButton,
+                  "pointer down hits settings button");
+    context.Check(model.on_pointer_up(settings_center) == SurfaceInteractionAction::OpenSettings,
+                  "paired settings click emits OpenSettings");
+
+    model.set_surface_state(SurfaceVisibilityState{
+        .presentation = PresentationState::CapsuleVisible,
+        .pinned = false,
+        .dock_side = nfm::config::DockSide::Right,
+    });
+    context.Check(model.is_panel_mounted(), "panel stays mounted during exit morph");
+    static_cast<void>(model.advance(std::chrono::milliseconds{300}));
+    context.Check(!model.is_panel_mounted(), "panel unmounts after exit morph completes");
+}
+
+void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
+    using namespace nfm::host::platform;
+    using namespace nfm::host::surface;
+    using namespace nfm::host::coordinator;
+
+    Win32Window win(WindowConfig{
+        .title = L"NativeSurfaceTest",
+        .class_name = L"NFM_NativeSurfaceTestClass",
+        .initial_x = 0,
+        .initial_y = 0,
+        .initial_width = 340,
+        .initial_height = 128,
+        .frameless = true,
+        .topmost = false,
+        .tool_window = true,
+        .transparent_backdrop = true,
+        .layered_native_surface = true,
+    });
+    context.Check(win.create(nullptr), "layered native Win32Window creates on headless desktop");
+    if (win.hwnd() != nullptr) {
+        const LONG_PTR ex_style = GetWindowLongPtrW(win.hwnd(), GWL_EXSTYLE);
+        context.Check((ex_style & static_cast<LONG_PTR>(WS_EX_LAYERED)) != 0,
+                      "layered native window keeps WS_EX_LAYERED");
+        win.set_click_through(false);
+        context.Check((GetWindowLongPtrW(win.hwnd(), GWL_EXSTYLE) &
+                       static_cast<LONG_PTR>(WS_EX_LAYERED)) != 0,
+                      "disabling click-through preserves WS_EX_LAYERED on native layered surface");
+
+        NativeMonitorSurface surface;
+        context.Check(surface.attach(win.hwnd()), "NativeMonitorSurface attaches Direct2D/DWrite");
+        surface.set_surface_state(SurfaceVisibilityState{
+            .presentation = PresentationState::PanelVisible,
+            .pinned = false,
+            .dock_side = nfm::config::DockSide::Right,
+        });
+        context.Check(surface.render_if_needed(true),
+                      "NativeMonitorSurface paints via Direct2D + UpdateLayeredWindow");
+        surface.detach();
+        win.close();
+    }
+
+    // Behavioral seam tests for reduced motion, left-dock/auto-hide, disconnect/reconnect,
+    // session reset, and 60 s settings WebView2 idle reclamation with reopen cancellation.
+    {
+        MonitorSurfaceModel reduced_model;
+        nfm::config::AppConfig cfg{};
+        cfg.floating.capsule_width_dip = 12;
+        cfg.floating.auto_hide_enabled = true;
+        reduced_model.set_config(cfg, SurfacePresentationOptions{
+                                          .dark_mode = false,
+                                          .chinese_locale = false,
+                                          .reduced_motion = true,
+                                      });
+        reduced_model.on_collector_status(
+            nfm::host::bridge::CollectorStatusDto{.etw_session_active = true, .state = "Running"});
+        reduced_model.set_surface_state(SurfaceVisibilityState{
+            .presentation = PresentationState::PanelVisible,
+            .pinned = false,
+            .dock_side = nfm::config::DockSide::Left,
+            .auto_hidden = false,
+        });
+        context.Check(!reduced_model.has_active_animations() && reduced_model.is_panel_mounted(),
+                      "reduced motion expands panel instantaneously");
+
+        reduced_model.set_surface_state(SurfaceVisibilityState{
+            .presentation = PresentationState::CapsuleVisible,
+            .pinned = false,
+            .dock_side = nfm::config::DockSide::Left,
+            .auto_hidden = true,
+        });
+        context.Check(!reduced_model.is_panel_mounted(),
+                      "reduced motion unmounts panel immediately on collapse");
+        const auto left_frame =
+            reduced_model.build_frame(DipSize{.width = 340.0F, .height = 64.0F});
+        context.Check(left_frame.capsule.translate_x_dip < -7.5F,
+                      "left-dock auto-hide translates capsule outward to the left edge");
+
+        reduced_model.on_collector_status(
+            nfm::host::bridge::CollectorStatusDto{.etw_session_active = false, .state = "Stopped"});
+        context.Check(reduced_model.desired_panel_height_dip() == 84,
+                      "disconnect resets panel height to empty status height");
+        context.Check(format_compact_rate(0U, nfm::config::SpeedUnit::Bits) == L"0 bps",
+                      "zero rate in bits mode uses bits unit");
+    }
+
+    {
+        class FakeSettingsWebView final : public nfm::host::webview::IWebViewController {
+          public:
+            bool initialize(HWND /*parent_hwnd*/,
+                            const std::filesystem::path& /*static_assets_dir*/) override {
+                ready_ = true;
+                return true;
+            }
+            void resize(int /*width_px*/, int /*height_px*/) override {}
+            void set_visible(bool visible) override {
+                visible_ = visible;
+            }
+            void set_memory_target_low(bool low_memory) override {
+                low_memory_ = low_memory;
+            }
+            void navigate(std::wstring_view /*url*/) override {}
+            void post_web_message_json(std::string_view /*json*/) override {}
+            void execute_script(std::wstring_view /*script*/) override {}
+            void set_message_callback(
+                nfm::host::webview::WebMessageReceivedCallback /*callback*/) override {}
+            void set_navigation_callback(
+                nfm::host::webview::NavigationCompletedCallback callback) override {
+                nav_cb_ = std::move(callback);
+            }
+            [[nodiscard]] bool is_ready() const noexcept override {
+                return ready_;
+            }
+            bool ensure_alive() override {
+                return ready_;
+            }
+            void complete_navigation() const {
+                if (nav_cb_) {
+                    nav_cb_(true, 200);
+                }
+            }
+            bool ready_{false};
+            bool visible_{false};
+            bool low_memory_{false};
+            nfm::host::webview::NavigationCompletedCallback nav_cb_;
+        };
+
+        const auto temp_dir = std::filesystem::temp_directory_path() /
+                              ("nfm_zero_wv2_host_" + std::to_string(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(temp_dir, ec);
+        std::filesystem::create_directories(temp_dir, ec);
+        int created_count = 0;
+        std::shared_ptr<FakeSettingsWebView> last_webview;
+        nfm::host::app::ProductHost host(nfm::host::app::ProductHostOptions{
+            .static_assets_dir = temp_dir,
+            .config_file_path = temp_dir / "config.json",
+            .settings_webview_factory = [&created_count, &last_webview]()
+                -> std::shared_ptr<nfm::host::webview::IWebViewController> {
+                ++created_count;
+                last_webview = std::make_shared<FakeSettingsWebView>();
+                return last_webview;
+            },
+        });
+        context.Check(host.initialize(), "headless ProductHost initializes with zero WebView2");
+        context.Check(!host.has_settings_webview() && created_count == 0,
+                      "ProductHost starts with zero pre-warmed settings WebView2");
+
+        // Opening settings enters native loading state immediately while keeping WebView hidden.
+        host.on_open_settings("general");
+        context.Check(host.has_settings_webview() && created_count == 1,
+                      "opening settings creates WebView controller on demand");
+        context.Check(host.is_settings_loading(),
+                      "settings window shows native loading overlay while WebView cold-starts");
+        context.Check(last_webview != nullptr && !last_webview->visible_,
+                      "settings WebView stays hidden until initial navigation completes");
+
+        // Verify loading spinner advances cleanly on surface ticks.
+        nfm::host::surface::SettingsLoadingSurface loader;
+        loader.advance(std::chrono::milliseconds{100});
+        context.Check(loader.spinner_angle_deg() > 25.0F, "loading spinner rotates smoothly");
+
+        // Complete navigation and pump UI task queue -> loading finishes and WebView reveals.
+        if (last_webview != nullptr) {
+            last_webview->complete_navigation();
+        }
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        context.Check(!host.is_settings_loading(),
+                      "loading overlay clears once WebView navigation completes");
+        context.Check(last_webview != nullptr && last_webview->visible_,
+                      "settings WebView becomes visible seamlessly after navigation completes");
+
+        // Closing settings arms the 60 s grace period without destroying immediately.
+        host.on_hide_monitor();
+        context.Check(host.has_settings_webview(),
+                      "settings WebView stays alive during 60 s grace period");
+        context.Check(host.settings_reclaim_remaining() ==
+                          nfm::host::app::ProductHost::kSettingsWebViewReclaimGracePeriod,
+                      "closing settings arms 60 s reclaim timer");
+
+        // Advancing 59 s keeps controller alive; reopening cancels reclamation without reloading.
+        host.on_surface_clock_tick(std::chrono::milliseconds{59'000});
+        context.Check(host.has_settings_webview(), "settings WebView survives at 59 s idle");
+        host.on_open_settings("history");
+        context.Check(host.settings_reclaim_remaining().count() == 0 && created_count == 1 &&
+                          !host.is_settings_loading(),
+                      "reopening within 60 s cancels timer and reveals warm controller instantly");
+
+        // Close again and let full 60 s elapse -> WebView controller is reclaimed.
+        host.on_hide_monitor();
+        host.on_surface_clock_tick(std::chrono::milliseconds{60'000});
+        context.Check(!host.has_settings_webview(),
+                      "settings WebView is reclaimed after 60 s idle grace period");
+
+        // Reopening after reclamation creates a fresh controller and enters loading state again.
+        host.on_open_settings("general");
+        context.Check(host.has_settings_webview() && created_count == 2 &&
+                          host.is_settings_loading(),
+                      "reopening after reclamation recreates settings WebView with loading UI");
+
+        host.shutdown();
+        std::filesystem::remove_all(temp_dir, ec);
+    }
+}
+
+int Run() {
+    TestContext context;
+    TestCubicBezierAndAnimatedFloat(context);
+    TestCapsuleRateMappingParity(context);
+    TestPanelFlipOrderingAndHeightScaling(context);
+    TestPanelButtonInteractionAndCollapseUnmount(context);
+    TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(context);
+    return context.failures();
+}
+
+} // namespace
+} // namespace native_monitor_surface_suite
 
 int main() {
     int failures = 0;
@@ -3373,5 +3730,6 @@ int main() {
     failures += (traffic_history_suite::Run() != 0 ? 1 : 0);
     failures += (taskbar_speed_window_suite::Run() != 0 ? 1 : 0);
     failures += (host_liveness_suite::Run() != 0 ? 1 : 0);
+    failures += (native_monitor_surface_suite::Run() != 0 ? 1 : 0);
     return failures;
 }

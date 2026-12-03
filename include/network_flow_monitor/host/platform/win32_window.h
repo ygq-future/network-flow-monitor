@@ -65,6 +65,7 @@ struct WindowConfig {
     bool topmost{false};
     bool tool_window{false};
     bool transparent_backdrop{false};
+    bool layered_native_surface{false};
 };
 
 class IWindowEventListener {
@@ -101,6 +102,9 @@ class IWindowEventListener {
     virtual void on_context_menu_exit() {}
     virtual void on_context_menu_opened() {}
     virtual void on_context_menu_closed(bool /*cursor_inside*/) {}
+    virtual bool on_window_paint(HWND /*hwnd*/) {
+        return false;
+    }
     virtual void on_surface_pointer_enter() {}
     virtual void on_surface_pointer_leave() {}
     virtual void on_surface_pointer_down(surface::ScreenPoint /*point*/) {}
@@ -108,6 +112,7 @@ class IWindowEventListener {
     virtual void on_surface_pointer_up(surface::ScreenPoint /*point*/) {}
     virtual void on_surface_pointer_cancel() {}
     virtual void on_surface_clock_tick(std::chrono::milliseconds /*elapsed*/) {}
+    virtual void on_surface_right_click(surface::ScreenPoint /*point*/) {}
     virtual void on_surface_outside_click() {}
 };
 
@@ -166,6 +171,7 @@ class Win32Window {
 
   private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    void apply_click_through_ex_style(bool want_click_through) noexcept;
     [[nodiscard]] std::chrono::milliseconds next_tick_elapsed() noexcept;
 
     WindowConfig config_;

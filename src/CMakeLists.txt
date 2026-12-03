@@ -87,6 +87,7 @@ nfm_enable_static_analysis(nfm_runtime)
 
 add_executable(
     nfm_collector_executable
+    WIN32
         app/collector_main.cpp
         "${PROJECT_SOURCE_DIR}/resources/network_flow_monitor.rc"
 )
@@ -114,6 +115,11 @@ add_library(
         host/platform/taskbar_speed_window.cpp
         host/platform/webview2_environment.cpp
         host/platform/win32_window.cpp
+        host/surface/monitor_surface_model.cpp
+        host/surface/native_icon_cache.cpp
+        host/surface/native_monitor_surface.cpp
+        host/surface/settings_loading_surface.cpp
+        host/surface/surface_animation.cpp
         host/webview/webview_controller.cpp
         host/app/product_host.cpp
 )
@@ -137,7 +143,9 @@ target_link_libraries(
         Ole32
         Advapi32
         Comctl32
+        D2d1
         Dwmapi
+        Dwrite
         Winhttp
         Pdh
         Dxgi

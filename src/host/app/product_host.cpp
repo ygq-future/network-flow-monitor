@@ -16,13 +16,21 @@ namespace nfm::host::app {
 
 namespace {
 constexpr int kSettingsSurfaceWidthDip = 520;
-constexpr std::chrono::milliseconds kPanelCollapseBoundsDelay{260};
+constexpr std::chrono::milliseconds kPanelCollapseBoundsDelay{280};
 constexpr std::chrono::milliseconds kPanelShrinkBoundsDelay{240};
 constexpr std::chrono::milliseconds kTrafficHistoryAutoSaveInterval{30'000};
 constexpr std::chrono::milliseconds kPresentationRepairLogCooldown{30'000};
 constexpr std::chrono::milliseconds kUiStallLogThreshold{750};
 constexpr std::chrono::milliseconds kUiStallLogCooldown{5'000};
 constexpr std::chrono::milliseconds kHistoryPushInterval{30'000};
+
+[[nodiscard]] bool system_prefers_reduced_motion() noexcept {
+    BOOL animations_enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0U, &animations_enabled, 0U) != FALSE) {
+        return animations_enabled == FALSE;
+    }
+    return false;
+}
 } // namespace
 
 ProductHost::ProductHost(ProductHostOptions options) : options_(std::move(options)) {
@@ -108,11 +116,7 @@ ProductHost::ProductHost(ProductHostOptions options) : options_(std::move(option
     coordinator_ = std::make_unique<coordinator::DockCapsuleCoordinator>(
         current_config_, platform::Win32Window::enumerate_monitors());
     coordinator_->update_drag_threshold(platform::Win32Window::system_drag_threshold());
-    native_bridge_ = std::make_shared<bridge::NativeBridge>([this](std::string_view json) {
-        if (webview_ && webview_->is_ready()) {
-            webview_->post_web_message_json(json);
-        }
-    });
+    native_surface_ = std::make_unique<surface::NativeMonitorSurface>();
 }
 
 ProductHost::~ProductHost() {
@@ -157,29 +161,7 @@ bool ProductHost::initialize() {
         }
     }
 
-    // 1. Detect WebView2 Evergreen Runtime
-    auto rt_info = platform::WebView2Environment::detect_runtime();
-    if (!rt_info.is_available) {
-        write_diagnostic_log(config::LogLevel::Error,
-                             "WebView2 Evergreen Runtime not detected on host");
-        MessageBoxW(nullptr, platform::WebView2Environment::get_recovery_guidance().c_str(),
-                    L"Network Flow Monitor - Missing Requirement", MB_ICONERROR | MB_OK);
-        return false;
-    }
-    // 2. Validate static assets existence if not using dev server
-    if (options_.dev_server_url.empty() &&
-        !std::filesystem::exists(options_.static_assets_dir / "index.html")) {
-        std::wstring msg =
-            L"Frontend UI static bundle was not found at:\n" +
-            options_.static_assets_dir.wstring() +
-            L"\n\nPlease ensure 'apps/nfm-ui/dist' is built or 'ui/' folder is present.";
-        write_diagnostic_log(config::LogLevel::Error, "Frontend static bundle index.html missing");
-        MessageBoxW(nullptr, msg.c_str(), L"Network Flow Monitor - Missing Assets",
-                    MB_ICONERROR | MB_OK);
-        return false;
-    }
-
-    // 2. Initialize Coordinator & Window
+    // 1. Initialize Coordinator & Native Layered Floating Window (zero WebView2 at startup)
     auto monitors = platform::Win32Window::enumerate_monitors();
     coordinator_ = std::make_unique<coordinator::DockCapsuleCoordinator>(current_config_, monitors);
     coordinator_->update_drag_threshold(platform::Win32Window::system_drag_threshold());
@@ -195,47 +177,18 @@ bool ProductHost::initialize() {
         .topmost = coordinator_->state().is_topmost,
         .tool_window = true,
         .transparent_backdrop = true,
+        .layered_native_surface = true,
     };
     window_ = std::make_unique<platform::Win32Window>(win_cfg);
+    native_surface_ = std::make_unique<surface::NativeMonitorSurface>();
 
-    // 3. Initialize Bridge & Dispatcher
+    // 2. Initialize Bridge Dispatcher (used by on-demand Settings window WebView2)
     bridge_dispatcher_ = std::make_shared<bridge::BridgeDispatcher>(
         std::shared_ptr<bridge::IBridgeCommandHandler>(this, [](bridge::IBridgeCommandHandler*) {
             // Non-owning deleter because ProductHost owns bridge_dispatcher_
         }));
 
-    webview_ = std::make_shared<webview::WebView2Controller>();
-    webview_->set_diagnostic_callback(
-        [this](std::string_view diag) { write_diagnostic_log(config::LogLevel::Error, diag); });
-    native_bridge_ = std::make_shared<bridge::NativeBridge>([this](std::string_view json) {
-        if (webview_ && webview_->is_ready()) {
-            webview_->post_web_message_json(json);
-        }
-    });
-
-    webview_->set_message_callback([this](std::string_view json) {
-        if (window_ != nullptr) {
-            std::string msg(json);
-            window_->post_ui_task([this, m = std::move(msg)]() noexcept {
-                try {
-                    if (!is_shutting_down_ && bridge_dispatcher_) {
-                        bridge::BridgeErrorDto err;
-                        bridge::CommandResponseDto resp;
-                        if (!bridge_dispatcher_->dispatch_web_message(m, &err, &resp)) {
-                            if (native_bridge_) {
-                                native_bridge_->post_error(err);
-                            }
-                        } else if (!resp.command_id.empty() && native_bridge_) {
-                            native_bridge_->post_command_response(resp);
-                        }
-                    }
-                } catch (...) {
-                }
-            });
-        }
-    });
-
-    // 4. Initialize Collector Companion
+    // 3. Initialize Collector Companion
     collector_companion_ =
         std::make_shared<lifecycle::CollectorCompanion>(options_.collector_executable_path);
 
@@ -245,12 +198,14 @@ bool ProductHost::initialize() {
         if (window_ != nullptr) {
             window_->post_ui_task([this, tick]() noexcept {
                 try {
-                    if (native_bridge_ && coordinator_ &&
-                        coordinator_->state().presentation_state !=
-                            coordinator::PresentationState::TrayOnly &&
-                        !coordinator_->state().is_fullscreen_hidden) {
-                        native_bridge_->post_traffic_tick(tick);
-                        frames_delivered_since_poll_ = true;
+                    if (native_surface_) {
+                        native_surface_->on_traffic_tick(tick);
+                        if (coordinator_ &&
+                            coordinator_->state().presentation_state !=
+                                coordinator::PresentationState::TrayOnly &&
+                            !coordinator_->state().is_fullscreen_hidden) {
+                            static_cast<void>(native_surface_->render_if_needed());
+                        }
                     }
                     if (taskbar_speed_window_ && !latest_ranking_snapshot_.has_value()) {
                         taskbar_speed_window_->update_rates(platform::TaskbarRatePair{
@@ -273,11 +228,14 @@ bool ProductHost::initialize() {
                     try {
                         if (snap_ptr) {
                             latest_ranking_snapshot_ = *snap_ptr;
-                            if (native_bridge_ && coordinator_ &&
-                                coordinator_->state().presentation_state ==
-                                    coordinator::PresentationState::PanelVisible) {
-                                native_bridge_->post_ranking_snapshot(*snap_ptr);
-                                frames_delivered_since_poll_ = true;
+                            if (native_surface_) {
+                                native_surface_->on_ranking_snapshot(*snap_ptr);
+                                sync_native_surface_height();
+                                if (coordinator_ &&
+                                    coordinator_->state().presentation_state ==
+                                        coordinator::PresentationState::PanelVisible) {
+                                    static_cast<void>(native_surface_->render_if_needed());
+                                }
                             }
                             if (taskbar_speed_window_) {
                                 taskbar_speed_window_->update_rates(platform::TaskbarRatePair{
@@ -348,6 +306,11 @@ bool ProductHost::initialize() {
                                         ", total_dropped=" +
                                         std::to_string(status_ptr->dropped_packets) + ")");
                             }
+                            if (native_surface_) {
+                                native_surface_->on_collector_status(*status_ptr);
+                                sync_native_surface_height();
+                                static_cast<void>(native_surface_->render_if_needed());
+                            }
                             broadcast_to_all_bridges([&status_ptr](bridge::INativeBridge& b) {
                                 b.post_collector_status(*status_ptr);
                             });
@@ -365,8 +328,10 @@ bool ProductHost::initialize() {
             auto reset_ptr = std::make_shared<bridge::SessionResetDto>(reset);
             window_->post_ui_task([this, reset_ptr]() noexcept {
                 try {
-                    if (reset_ptr && native_bridge_) {
-                        native_bridge_->post_session_reset(*reset_ptr);
+                    if (reset_ptr && native_surface_) {
+                        native_surface_->on_session_reset(*reset_ptr);
+                        sync_native_surface_height();
+                        static_cast<void>(native_surface_->render_if_needed());
                     }
                 } catch (...) {
                 }
@@ -410,51 +375,22 @@ bool ProductHost::initialize() {
             }
         });
     }
-    // 5. Create Win32 Window and show initial geometry before WebView2 controller creation
+    // 4. Create Win32 Window and attach Native Direct2D Floating Surface
     if (!window_->create(this)) {
         return false;
     }
-    apply_coordinator_state();
-
-    // 6. Start Collector Companion
-    collector_companion_->start();
-
-    // 7. Initialize WebView2
-    webview_->set_navigation_callback([this](bool /*is_success*/, int /*http_status*/) {
-        if (window_ != nullptr) {
-            window_->post_ui_task([this]() noexcept {
-                try {
-                    if (window_) {
-                        apply_coordinator_state();
-                        publish_surface_state();
-                        if (native_bridge_) {
-                            native_bridge_->post_config_changed(current_config_);
-                            if (latest_collector_status_.has_value()) {
-                                native_bridge_->post_collector_status(*latest_collector_status_);
-                            }
-                            if (latest_ranking_snapshot_.has_value()) {
-                                native_bridge_->post_ranking_snapshot(*latest_ranking_snapshot_);
-                            }
-                        }
-                        ensure_settings_window();
-                    }
-                } catch (...) {
-                }
-            });
-        }
-    });
-
-    if (!webview_->initialize(window_->hwnd(), options_.static_assets_dir)) {
+    if (!native_surface_->attach(window_->hwnd())) {
+        write_diagnostic_log(config::LogLevel::Error,
+                             "Failed to initialize native Direct2D floating surface");
         return false;
     }
+    sync_native_surface_config();
+    apply_coordinator_state();
+    publish_surface_state();
+    static_cast<void>(native_surface_->render_if_needed(true));
 
-    if (!options_.dev_server_url.empty()) {
-        webview_->navigate(options_.dev_server_url);
-    }
-
-    if (native_bridge_) {
-        native_bridge_->post_config_changed(current_config_);
-    }
+    // 5. Start Collector Companion
+    collector_companion_->start();
 
     window_->create_tray_icon();
     telemetry_sampler_ = std::make_unique<platform::SystemTelemetrySampler>();
@@ -470,16 +406,7 @@ bool ProductHost::initialize() {
         }
     });
     is_initialized_ = true;
-    int wv_len =
-        WideCharToMultiByte(CP_UTF8, 0, rt_info.version.data(),
-                            static_cast<int>(rt_info.version.size()), nullptr, 0, nullptr, nullptr);
-    std::string wv_ver(wv_len > 0 ? static_cast<std::size_t>(wv_len) : 0U, '\0');
-    if (wv_len > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, rt_info.version.data(),
-                            static_cast<int>(rt_info.version.size()), wv_ver.data(), wv_len,
-                            nullptr, nullptr);
-    }
-    write_diagnostic_log(config::LogLevel::Info, "Host ready (webview2=" + wv_ver + ", monitors=" +
+    write_diagnostic_log(config::LogLevel::Info, "Host ready (surface=native-d2d, monitors=" +
                                                      std::to_string(monitors.size()) + ")");
     return true;
 }
@@ -508,14 +435,20 @@ void ProductHost::shutdown() {
         static_cast<void>(traffic_history_store_->save_if_dirty());
     }
     static_cast<void>(lifecycle::save_executable_icon_cache_if_dirty());
+    settings_reclaim_remaining_ = std::chrono::milliseconds{0};
+    settings_webview_loaded_ = false;
+    settings_loading_surface_.release_resources();
     settings_bridge_.reset();
     settings_webview_.reset();
+    webview::WebView2Controller::release_shared_environment_if_unused();
     if (settings_window_) {
         settings_window_->close();
     }
 
-    native_bridge_.reset();
-    webview_.reset();
+    if (native_surface_) {
+        native_surface_->detach();
+        native_surface_.reset();
+    }
     if (taskbar_speed_window_) {
         taskbar_speed_window_->close();
     }
@@ -527,27 +460,26 @@ void ProductHost::shutdown() {
 void ProductHost::on_window_created(HWND /*hwnd*/) {}
 
 void ProductHost::on_window_size_changed(int width_px, int height_px) {
-    if (webview_) {
-        webview_->resize(width_px, height_px);
+    if (native_surface_) {
+        native_surface_->on_window_resized(
+            surface::SurfaceSizePx{.width_px = width_px, .height_px = height_px});
     }
 }
 
-void ProductHost::on_window_position_changed() {
-    if (webview_) {
-        webview_->notify_parent_window_position_changed();
-    }
-}
+void ProductHost::on_window_position_changed() {}
 
-void ProductHost::on_window_dpi_changed(std::uint32_t /*new_dpi*/, const RECT* /*suggested_rect*/) {
+void ProductHost::on_window_dpi_changed(std::uint32_t new_dpi, const RECT* /*suggested_rect*/) {
     if (coordinator_) {
         coordinator_->update_monitors(platform::Win32Window::enumerate_monitors());
         apply_coordinator_state();
+    }
+    if (native_surface_) {
+        native_surface_->on_dpi_changed(new_dpi);
     }
     if (taskbar_speed_window_) {
         taskbar_speed_window_->sync_with_taskbar();
     }
 }
-
 void ProductHost::on_display_change() {
     if (coordinator_) {
         coordinator_->update_monitors(platform::Win32Window::enumerate_monitors());
@@ -656,6 +588,9 @@ void ProductHost::on_surface_pointer_enter() {
 }
 
 void ProductHost::on_surface_pointer_leave() {
+    if (native_surface_) {
+        native_surface_->on_pointer_leave();
+    }
     if (!coordinator_) {
         return;
     }
@@ -667,14 +602,31 @@ void ProductHost::on_surface_pointer_leave() {
 }
 
 void ProductHost::on_surface_pointer_down(surface::ScreenPoint point) {
+    surface::SurfaceHitTarget hit = surface::SurfaceHitTarget::None;
+    if (native_surface_) {
+        if (const auto client_pt = screen_to_client_px(point); client_pt.has_value()) {
+            hit = native_surface_->on_pointer_down_px(*client_pt);
+        }
+    }
+    if (hit == surface::SurfaceHitTarget::PinButton ||
+        hit == surface::SurfaceHitTarget::SettingsButton) {
+        return;
+    }
     if (coordinator_ && (coordinator_->state().presentation_state ==
                              coordinator::PresentationState::CapsuleVisible ||
-                         coordinator_->state().presentation_state ==
-                             coordinator::PresentationState::PanelVisible)) {
+                         (coordinator_->state().presentation_state ==
+                              coordinator::PresentationState::PanelVisible &&
+                          hit == surface::SurfaceHitTarget::PanelHeader))) {
         coordinator_->on_pointer_down_capsule(point);
     }
 }
+
 void ProductHost::on_surface_pointer_move(surface::ScreenPoint point) {
+    if (native_surface_) {
+        if (const auto client_pt = screen_to_client_px(point); client_pt.has_value()) {
+            native_surface_->on_pointer_move_px(*client_pt);
+        }
+    }
     if (!coordinator_) {
         return;
     }
@@ -682,6 +634,9 @@ void ProductHost::on_surface_pointer_move(surface::ScreenPoint point) {
     const auto before = coordinator_->state().geometry;
     coordinator_->on_pointer_move(point);
     if (!was_dragging && coordinator_->state().is_dragging && window_) {
+        if (native_surface_) {
+            native_surface_->cancel_pointer_press();
+        }
         window_->perform_system_move();
         return;
     }
@@ -691,6 +646,22 @@ void ProductHost::on_surface_pointer_move(surface::ScreenPoint point) {
 }
 
 void ProductHost::on_surface_pointer_up(surface::ScreenPoint point) {
+    surface::SurfaceInteractionAction action = surface::SurfaceInteractionAction::None;
+    if (native_surface_) {
+        if (const auto client_pt = screen_to_client_px(point); client_pt.has_value()) {
+            action = native_surface_->on_pointer_up_px(*client_pt);
+        }
+    }
+    if (action == surface::SurfaceInteractionAction::TogglePin) {
+        if (coordinator_) {
+            on_set_pin(!coordinator_->state().is_pinned);
+        }
+        return;
+    }
+    if (action == surface::SurfaceInteractionAction::OpenSettings) {
+        on_open_settings("general");
+        return;
+    }
     if (!coordinator_) {
         return;
     }
@@ -700,6 +671,9 @@ void ProductHost::on_surface_pointer_up(surface::ScreenPoint point) {
 }
 
 void ProductHost::on_surface_pointer_cancel() {
+    if (native_surface_) {
+        native_surface_->cancel_pointer_press();
+    }
     if (!coordinator_) {
         return;
     }
@@ -707,6 +681,9 @@ void ProductHost::on_surface_pointer_cancel() {
     apply_coordinator_state();
 }
 
+void ProductHost::on_surface_right_click(surface::ScreenPoint point) {
+    on_open_context_menu(point.x_px, point.y_px);
+}
 void ProductHost::on_surface_clock_tick(std::chrono::milliseconds elapsed) {
     if (!coordinator_) {
         return;
@@ -776,10 +753,29 @@ void ProductHost::on_surface_clock_tick(std::chrono::milliseconds elapsed) {
          coordinator_->state().is_fullscreen_hidden != was_fullscreen_hidden ||
          coordinator_->state().is_click_through != was_click_through ||
          coordinator_->state().is_pinned != was_pinned || was_iconic);
+    if (native_surface_ &&
+        coordinator_->state().presentation_state != coordinator::PresentationState::TrayOnly &&
+        !coordinator_->state().is_fullscreen_hidden) {
+        static_cast<void>(native_surface_->tick_and_render(elapsed));
+    }
     if (coordinator_state_changed || collapse_finished) {
         apply_coordinator_state();
         if (coordinator_state_changed) {
             publish_surface_state();
+        }
+    }
+    if (settings_surface_visible_ && !settings_webview_loaded_ && settings_window_ &&
+        settings_window_->hwnd() != nullptr) {
+        settings_loading_surface_.advance(elapsed);
+        InvalidateRect(settings_window_->hwnd(), nullptr, FALSE);
+    }
+    if (!settings_surface_visible_ && settings_webview_ &&
+        settings_reclaim_remaining_.count() > 0) {
+        if (elapsed >= settings_reclaim_remaining_) {
+            settings_reclaim_remaining_ = std::chrono::milliseconds{0};
+            reclaim_settings_webview();
+        } else {
+            settings_reclaim_remaining_ -= elapsed;
         }
     }
     watchdog_elapsed_ += elapsed;
@@ -787,9 +783,6 @@ void ProductHost::on_surface_clock_tick(std::chrono::milliseconds elapsed) {
         watchdog_elapsed_ = std::chrono::milliseconds{0};
         if (presentation_repair_log_cooldown_.count() > 0) {
             presentation_repair_log_cooldown_ -= std::chrono::milliseconds{1000};
-        }
-        if (webview_) {
-            static_cast<void>(webview_->ensure_alive());
         }
         if (settings_surface_visible_ && settings_webview_) {
             static_cast<void>(settings_webview_->ensure_alive());
@@ -832,35 +825,113 @@ void ProductHost::on_surface_outside_click() {
     }
 }
 void ProductHost::broadcast_to_all_bridges(const std::function<void(bridge::INativeBridge&)>& fn) {
-    if (native_bridge_) {
-        fn(*native_bridge_);
-    }
     if (settings_surface_visible_ && settings_bridge_) {
         fn(*settings_bridge_);
     }
+}
+
+bool ProductHost::resolve_dark_mode() const noexcept {
+    if (current_config_.appearance.theme == config::ThemeMode::Light) {
+        return false;
+    }
+    if (current_config_.appearance.theme == config::ThemeMode::Dark) {
+        return true;
+    }
+    return platform::Win32Window::is_system_dark_mode();
+}
+
+std::optional<surface::ClientPointPx> ProductHost::screen_to_client_px(
+    surface::ScreenPoint point) const noexcept {
+    if (!window_ || window_->hwnd() == nullptr) {
+        return std::nullopt;
+    }
+    POINT pt{.x = point.x_px, .y = point.y_px};
+    if (ScreenToClient(window_->hwnd(), &pt) == FALSE) {
+        return std::nullopt;
+    }
+    return surface::ClientPointPx{.x_px = pt.x, .y_px = pt.y};
+}
+
+void ProductHost::sync_native_surface_config() {
+    if (!native_surface_) {
+        return;
+    }
+    native_surface_->set_config(
+        current_config_,
+        surface::SurfacePresentationOptions{
+            .dark_mode = resolve_dark_mode(),
+            .chinese_locale = platform::resolve_chinese_locale(current_config_.appearance.language),
+            .reduced_motion = system_prefers_reduced_motion(),
+        });
+}
+
+void ProductHost::sync_native_surface_height() {
+    if (!native_surface_) {
+        return;
+    }
+    on_resize_panel(native_surface_->desired_panel_height_dip());
 }
 
 void ProductHost::apply_settings_window_chrome() {
     if (!settings_window_) {
         return;
     }
-    bool dark_mode = true;
-    if (current_config_.appearance.theme == config::ThemeMode::Light) {
-        dark_mode = false;
-    } else if (current_config_.appearance.theme == config::ThemeMode::Dark) {
-        dark_mode = true;
-    } else {
-        dark_mode = platform::Win32Window::is_system_dark_mode();
-    }
-    settings_window_->configure_surface_chrome(true, dark_mode);
+    settings_window_->configure_surface_chrome(true, resolve_dark_mode());
+    sync_settings_loading_options();
+}
+
+void ProductHost::sync_settings_loading_options() noexcept {
+    settings_loading_surface_.set_options(surface::SettingsLoadingOptions{
+        .dark_mode = resolve_dark_mode(),
+        .chinese_locale = platform::resolve_chinese_locale(current_config_.appearance.language),
+        .reduced_motion = system_prefers_reduced_motion(),
+    });
 }
 void ProductHost::create_settings_webview() {
     if (!settings_window_ || settings_webview_) {
         return;
     }
-    settings_webview_ = std::make_shared<webview::WebView2Controller>();
+    if (options_.settings_webview_factory) {
+        settings_webview_ = options_.settings_webview_factory();
+    } else {
+        const auto rt_info = platform::WebView2Environment::detect_runtime();
+        if (!rt_info.is_available) {
+            write_diagnostic_log(config::LogLevel::Error,
+                                 "WebView2 Evergreen Runtime not detected when opening Settings");
+            MessageBoxW(settings_window_->hwnd(),
+                        platform::WebView2Environment::get_recovery_guidance().c_str(),
+                        L"Network Flow Monitor - Missing Requirement", MB_ICONERROR | MB_OK);
+            settings_surface_visible_ = false;
+            settings_loading_surface_.release_resources();
+            settings_window_->hide();
+            return;
+        }
+        if (options_.dev_server_url.empty() &&
+            !std::filesystem::exists(options_.static_assets_dir / "index.html")) {
+            const std::wstring msg =
+                L"Frontend UI static bundle was not found at:\n" +
+                options_.static_assets_dir.wstring() +
+                L"\n\nPlease ensure 'apps/nfm-ui/dist' is built or 'ui/' folder is present.";
+            write_diagnostic_log(config::LogLevel::Error,
+                                 "Frontend static bundle index.html missing when opening Settings");
+            MessageBoxW(settings_window_->hwnd(), msg.c_str(),
+                        L"Network Flow Monitor - Missing Assets", MB_ICONERROR | MB_OK);
+            settings_surface_visible_ = false;
+            settings_loading_surface_.release_resources();
+            settings_window_->hide();
+            return;
+        }
+        settings_webview_ = std::make_shared<webview::WebView2Controller>();
+    }
+    if (!settings_webview_) {
+        settings_surface_visible_ = false;
+        settings_loading_surface_.release_resources();
+        settings_window_->hide();
+        return;
+    }
+    settings_webview_loaded_ = false;
     settings_webview_->set_memory_target_low(!settings_surface_visible_);
-    settings_webview_->set_visible(settings_surface_visible_);
+    settings_webview_->set_visible(false);
     settings_webview_->set_diagnostic_callback(
         [this](std::string_view diag) { write_diagnostic_log(config::LogLevel::Error, diag); });
     settings_bridge_ = std::make_shared<bridge::NativeBridge>([this](std::string_view json) {
@@ -893,13 +964,9 @@ void ProductHost::create_settings_webview() {
         if (window_ != nullptr) {
             window_->post_ui_task([this]() noexcept {
                 try {
+                    settings_webview_loaded_ = true;
+                    settings_loading_surface_.release_resources();
                     if (settings_window_ && settings_bridge_) {
-                        if (settings_surface_visible_) {
-                            if (settings_webview_) {
-                                settings_webview_->set_memory_target_low(false);
-                                settings_webview_->set_visible(true);
-                            }
-                        }
                         settings_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
                             .surface = bridge::SurfaceKind::Settings,
                             .pinned = coordinator_ ? coordinator_->state().is_pinned : false,
@@ -925,6 +992,10 @@ void ProductHost::create_settings_webview() {
                                     current_config_.ranking.excluded_programs));
                         }
                         if (settings_surface_visible_) {
+                            if (settings_webview_) {
+                                settings_webview_->set_memory_target_low(false);
+                                settings_webview_->set_visible(true);
+                            }
                             settings_window_->show(SW_SHOW);
                             SetForegroundWindow(settings_window_->hwnd());
                         } else if (settings_webview_) {
@@ -940,6 +1011,12 @@ void ProductHost::create_settings_webview() {
     if (!settings_webview_->initialize(settings_window_->hwnd(), options_.static_assets_dir)) {
         write_diagnostic_log(config::LogLevel::Error,
                              "Failed to initialize the settings WebView2 controller");
+        settings_surface_visible_ = false;
+        settings_webview_loaded_ = false;
+        settings_loading_surface_.release_resources();
+        if (settings_window_) {
+            settings_window_->hide();
+        }
         settings_webview_.reset();
         settings_bridge_.reset();
         return;
@@ -964,9 +1041,19 @@ void ProductHost::ensure_settings_window() {
           public:
             explicit SettingsWindowListener(ProductHost* host) : host_(host) {}
             void on_window_created(HWND /*hwnd*/) override {}
+            bool on_window_paint(HWND hwnd) override {
+                if (!host_->settings_webview_loaded_) {
+                    return host_->settings_loading_surface_.paint(hwnd);
+                }
+                return false;
+            }
             void on_window_size_changed(int width_px, int height_px) override {
                 if (host_->settings_webview_) {
                     host_->settings_webview_->resize(width_px, height_px);
+                }
+                if (!host_->settings_webview_loaded_ && host_->settings_window_ &&
+                    host_->settings_window_->hwnd() != nullptr) {
+                    InvalidateRect(host_->settings_window_->hwnd(), nullptr, FALSE);
                 }
             }
             void on_window_position_changed() override {
@@ -987,11 +1074,48 @@ void ProductHost::ensure_settings_window() {
                 host_->close_settings_window();
             }
             void on_window_destroyed() override {}
+            void on_surface_pointer_leave() override {
+                if (!host_->settings_webview_loaded_ && host_->settings_window_ &&
+                    host_->settings_window_->hwnd() != nullptr) {
+                    host_->settings_loading_surface_.on_pointer_leave();
+                    InvalidateRect(host_->settings_window_->hwnd(), nullptr, FALSE);
+                }
+            }
             void on_surface_pointer_down(surface::ScreenPoint point) override {
+                if (!host_->settings_webview_loaded_ && host_->settings_window_ &&
+                    host_->settings_window_->hwnd() != nullptr) {
+                    POINT pt{.x = point.x_px, .y = point.y_px};
+                    if (ScreenToClient(host_->settings_window_->hwnd(), &pt) != FALSE) {
+                        const surface::ClientPointPx client_pt{.x_px = pt.x, .y_px = pt.y};
+                        if (surface::SettingsLoadingSurface::hit_test_close_button_px(
+                                host_->settings_window_->hwnd(), client_pt)) {
+                            close_button_pressed_ = true;
+                            drag_armed_ = false;
+                            return;
+                        }
+                        if (surface::SettingsLoadingSurface::hit_test_header_px(
+                                host_->settings_window_->hwnd(), client_pt)) {
+                            drag_origin_ = point;
+                            drag_armed_ = true;
+                            return;
+                        }
+                    }
+                    return;
+                }
                 drag_origin_ = point;
                 drag_armed_ = true;
             }
             void on_surface_pointer_move(surface::ScreenPoint point) override {
+                if (!host_->settings_webview_loaded_ && host_->settings_window_ &&
+                    host_->settings_window_->hwnd() != nullptr && !drag_armed_) {
+                    POINT pt{.x = point.x_px, .y = point.y_px};
+                    if (ScreenToClient(host_->settings_window_->hwnd(), &pt) != FALSE &&
+                        host_->settings_loading_surface_.on_pointer_move_px(
+                            host_->settings_window_->hwnd(),
+                            surface::ClientPointPx{.x_px = pt.x, .y_px = pt.y})) {
+                        InvalidateRect(host_->settings_window_->hwnd(), nullptr, FALSE);
+                    }
+                }
                 if (!drag_armed_ || !host_->settings_window_) {
                     return;
                 }
@@ -1003,10 +1127,23 @@ void ProductHost::ensure_settings_window() {
                     host_->settings_window_->perform_system_move();
                 }
             }
-            void on_surface_pointer_up(surface::ScreenPoint /*point*/) override {
+            void on_surface_pointer_up(surface::ScreenPoint point) override {
+                const bool was_close_pressed = close_button_pressed_;
+                close_button_pressed_ = false;
                 drag_armed_ = false;
+                if (was_close_pressed && !host_->settings_webview_loaded_ &&
+                    host_->settings_window_ && host_->settings_window_->hwnd() != nullptr) {
+                    POINT pt{.x = point.x_px, .y = point.y_px};
+                    if (ScreenToClient(host_->settings_window_->hwnd(), &pt) != FALSE &&
+                        surface::SettingsLoadingSurface::hit_test_close_button_px(
+                            host_->settings_window_->hwnd(),
+                            surface::ClientPointPx{.x_px = pt.x, .y_px = pt.y})) {
+                        host_->close_settings_window();
+                    }
+                }
             }
             void on_surface_pointer_cancel() override {
+                close_button_pressed_ = false;
                 drag_armed_ = false;
             }
 
@@ -1014,6 +1151,7 @@ void ProductHost::ensure_settings_window() {
             ProductHost* host_;
             surface::ScreenPoint drag_origin_{};
             bool drag_armed_{false};
+            bool close_button_pressed_{false};
         };
 
         settings_listener_ = std::make_unique<SettingsWindowListener>(this);
@@ -1027,7 +1165,7 @@ void ProductHost::ensure_settings_window() {
             .frameless = true,
             .topmost = false,
             .tool_window = false,
-            .transparent_backdrop = true,
+            .transparent_backdrop = false,
         };
         settings_window_ = std::make_unique<platform::Win32Window>(cfg);
         if (!settings_window_->create(settings_listener_.get())) {
@@ -1038,10 +1176,6 @@ void ProductHost::ensure_settings_window() {
         settings_window_->set_taskbar_visibility(true);
         apply_settings_window_chrome();
     }
-    if (!settings_webview_) {
-        create_settings_webview();
-        return;
-    }
     if (settings_surface_visible_) {
         apply_settings_window_chrome();
         RECT rc{};
@@ -1049,9 +1183,23 @@ void ProductHost::ensure_settings_window() {
             IsWindowVisible(settings_window_->hwnd()) == FALSE) {
             settings_window_->set_bounds(x, y, width, height);
         }
+        // Show the Settings window immediately with its native D2D loading overlay so cold-starting
+        // WebView2 gives instant visual feedback instead of a multi-second silent stall.
+        settings_window_->show(SW_SHOW);
+        if (!settings_webview_loaded_) {
+            InvalidateRect(settings_window_->hwnd(), nullptr, FALSE);
+            UpdateWindow(settings_window_->hwnd());
+        }
+        SetForegroundWindow(settings_window_->hwnd());
+    }
+    if (!settings_webview_) {
+        create_settings_webview();
+        return;
+    }
+    if (settings_surface_visible_) {
         if (settings_webview_) {
             settings_webview_->set_memory_target_low(false);
-            settings_webview_->set_visible(true);
+            settings_webview_->set_visible(settings_webview_loaded_);
             if (settings_webview_->is_ready()) {
                 static_cast<void>(settings_webview_->ensure_alive());
             }
@@ -1090,9 +1238,13 @@ void ProductHost::ensure_settings_window() {
 
 void ProductHost::close_settings_window() {
     settings_surface_visible_ = false;
+    settings_loading_surface_.release_resources();
     if (settings_webview_) {
         settings_webview_->set_memory_target_low(true);
         settings_webview_->set_visible(false);
+        settings_reclaim_remaining_ = kSettingsWebViewReclaimGracePeriod;
+    } else {
+        settings_reclaim_remaining_ = std::chrono::milliseconds{0};
     }
     if (settings_window_) {
         settings_window_->hide();
@@ -1103,10 +1255,19 @@ void ProductHost::close_settings_window() {
         apply_coordinator_state();
         publish_surface_state();
     }
-    if (webview_) {
-        webview_->set_visible(true);
-        static_cast<void>(webview_->ensure_alive());
+}
+
+void ProductHost::reclaim_settings_webview() {
+    if (settings_surface_visible_ || !settings_webview_) {
+        return;
     }
+    settings_webview_loaded_ = false;
+    settings_loading_surface_.release_resources();
+    settings_bridge_.reset();
+    settings_webview_.reset();
+    webview::WebView2Controller::release_shared_environment_if_unused();
+    write_diagnostic_log(config::LogLevel::Info,
+                         "Settings WebView2 reclaimed after idle grace period");
 }
 
 void ProductHost::push_traffic_history_to_settings(bool force) {
@@ -1129,9 +1290,6 @@ void ProductHost::evaluate_data_liveness() {
         .frames_received = frames_received_.load(std::memory_order_relaxed),
         .etw_active =
             !latest_collector_status_.has_value() || latest_collector_status_->etw_session_active,
-        .webview_ready = webview_ != nullptr && webview_->is_ready(),
-        .page_acks = page_frame_acks_.load(std::memory_order_relaxed),
-        .frames_delivered = std::exchange(frames_delivered_since_poll_, false),
         .collector_expected = collector_companion_ != nullptr && !is_shutting_down_,
     };
 
@@ -1180,22 +1338,6 @@ void ProductHost::evaluate_data_liveness() {
                 write_diagnostic_log(restarted ? config::LogLevel::Info : config::LogLevel::Error,
                                      restarted ? "Collector restart completed"
                                                : "Collector restart failed");
-            }
-            break;
-        case lifecycle::DataLivenessAction::PageStallDetected:
-            write_diagnostic_log(
-                config::LogLevel::Error,
-                "UI stopped acknowledging traffic frames; the surface is not consuming data");
-            break;
-        case lifecycle::DataLivenessAction::PageStallCleared:
-            write_diagnostic_log(config::LogLevel::Info,
-                                 "UI traffic frame acknowledgements resumed");
-            break;
-        case lifecycle::DataLivenessAction::WebViewReloadRequested:
-            write_diagnostic_log(config::LogLevel::Error,
-                                 "Reloading the UI surface after missing frame acknowledgements");
-            if (webview_ != nullptr) {
-                webview_->reload();
             }
             break;
         }
@@ -1324,14 +1466,6 @@ void ProductHost::apply_coordinator_state() {
         return;
     }
     const auto& state = coordinator_->state();
-    bool dark_mode = true;
-    if (current_config_.appearance.theme == config::ThemeMode::Light) {
-        dark_mode = false;
-    } else if (current_config_.appearance.theme == config::ThemeMode::Dark) {
-        dark_mode = true;
-    } else {
-        dark_mode = platform::Win32Window::is_system_dark_mode();
-    }
     window_->set_taskbar_visibility(false);
     if (state.presentation_state == coordinator::PresentationState::TrayOnly ||
         state.is_fullscreen_hidden) {
@@ -1341,20 +1475,14 @@ void ProductHost::apply_coordinator_state() {
         has_applied_window_geometry_ = false;
         window_->clear_logical_hit_bounds();
         window_->set_click_through(false);
-        if (webview_) {
-            webview_->set_memory_target_low(true);
-            webview_->set_visible(false);
-        }
         window_->hide();
     } else {
-        if (webview_) {
-            webview_->set_memory_target_low(false);
-            webview_->set_visible(true);
-        }
         if (last_applied_presentation_state_ == coordinator::PresentationState::PanelVisible &&
             state.presentation_state == coordinator::PresentationState::CapsuleVisible &&
             !state.is_dragging) {
-            collapse_bounds_remaining_ = kPanelCollapseBoundsDelay;
+            collapse_bounds_remaining_ = system_prefers_reduced_motion()
+                                             ? std::chrono::milliseconds{0}
+                                             : kPanelCollapseBoundsDelay;
             panel_shrink_bounds_remaining_ = std::chrono::milliseconds{0};
         } else if (state.presentation_state != coordinator::PresentationState::CapsuleVisible ||
                    state.is_dragging) {
@@ -1367,9 +1495,6 @@ void ProductHost::apply_coordinator_state() {
         last_applied_presentation_state_ = state.presentation_state;
         window_->set_logical_hit_bounds(state.geometry.x_px, state.geometry.y_px,
                                         state.geometry.width_px, state.geometry.height_px);
-        // Keep the floating HWND itself frameless & un-rounded so WebView2 renders
-        // the morphing transition between capsule and panel without a rigid DWM border box.
-        window_->configure_surface_chrome(false, dark_mode);
         int window_x = state.geometry.x_px;
         const int window_y = state.geometry.y_px;
         int window_w = state.geometry.width_px;
@@ -1393,9 +1518,6 @@ void ProductHost::apply_coordinator_state() {
              panel_shrink_bounds_remaining_.count() > 0 && !state.is_dragging);
         if (!is_collapsing && !is_shrinking_panel) {
             window_->set_bounds(window_x, window_y, window_w, window_h);
-            if (webview_) {
-                webview_->resize(window_w, window_h);
-            }
             applied_window_geometry_ = surface::WindowGeometry{
                 .x_px = window_x,
                 .y_px = window_y,
@@ -1424,17 +1546,19 @@ void ProductHost::apply_coordinator_state() {
         coordinator_->clear_emitted_updates();
         static_cast<void>(config::SaveConfigFile(options_.config_file_path, current_config_,
                                                  config::ConfigDocumentKind::User));
+        sync_native_surface_config();
         broadcast_to_all_bridges(
             [this](bridge::INativeBridge& b) { b.post_config_changed(current_config_); });
     }
 }
 
 void ProductHost::publish_surface_state() {
-    if (!native_bridge_ || !coordinator_) {
+    if (!coordinator_) {
         return;
     }
+    const auto& state = coordinator_->state();
     bridge::SurfaceKind surface = bridge::SurfaceKind::Capsule;
-    switch (coordinator_->state().presentation_state) {
+    switch (state.presentation_state) {
     case coordinator::PresentationState::TrayOnly:
         surface = bridge::SurfaceKind::Tray;
         break;
@@ -1446,17 +1570,19 @@ void ProductHost::publish_surface_state() {
         surface = bridge::SurfaceKind::Capsule;
         break;
     }
-    const bool was_panel = (last_published_surface_ == bridge::SurfaceKind::Panel);
     last_published_surface_ = surface;
-    native_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
-        .surface = surface,
-        .pinned = coordinator_->state().is_pinned,
-        .dock_side = coordinator_->state().anchor_side,
-        .auto_hidden = coordinator_->state().is_auto_hidden,
-    });
-    if (!was_panel && surface == bridge::SurfaceKind::Panel &&
-        latest_ranking_snapshot_.has_value()) {
-        native_bridge_->post_ranking_snapshot(*latest_ranking_snapshot_);
+    if (native_surface_) {
+        native_surface_->set_surface_state(surface::SurfaceVisibilityState{
+            .presentation = state.is_fullscreen_hidden ? coordinator::PresentationState::TrayOnly
+                                                       : state.presentation_state,
+            .pinned = state.is_pinned,
+            .dock_side = state.anchor_side,
+            .auto_hidden = state.is_auto_hidden,
+        });
+        if (state.presentation_state != coordinator::PresentationState::TrayOnly &&
+            !state.is_fullscreen_hidden) {
+            static_cast<void>(native_surface_->render_if_needed());
+        }
     }
 }
 
@@ -1469,19 +1595,7 @@ void ProductHost::on_show_monitor() {
         if (window_ && window_->hwnd() != nullptr) {
             SetForegroundWindow(window_->hwnd());
         }
-        if (webview_) {
-            webview_->set_visible(true);
-            static_cast<void>(webview_->ensure_alive());
-        }
         publish_surface_state();
-        if (native_bridge_) {
-            if (latest_collector_status_.has_value()) {
-                native_bridge_->post_collector_status(*latest_collector_status_);
-            }
-            if (latest_ranking_snapshot_.has_value()) {
-                native_bridge_->post_ranking_snapshot(*latest_ranking_snapshot_);
-            }
-        }
     } else if (window_) {
         window_->show();
     }
@@ -1608,17 +1722,10 @@ void ProductHost::on_open_settings(std::string_view route) {
     } else if (settings_active_route_.empty()) {
         settings_active_route_ = "general";
     }
+    settings_reclaim_remaining_ = std::chrono::milliseconds{0};
     settings_surface_visible_ = true;
     if (window_ && window_->hwnd() != nullptr) {
         ensure_settings_window();
-    } else if (native_bridge_ && coordinator_) {
-        native_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
-            .surface = bridge::SurfaceKind::Settings,
-            .pinned = coordinator_->state().is_pinned,
-            .dock_side = coordinator_->state().anchor_side,
-            .auto_hidden = coordinator_->state().is_auto_hidden,
-            .route = settings_active_route_,
-        });
     }
 }
 
@@ -1662,31 +1769,28 @@ void ProductHost::on_request_config() {
             b.post_connected_applications(collector_companion_->connected_applications());
         }
     });
-    if (native_bridge_ && latest_ranking_snapshot_.has_value()) {
-        native_bridge_->post_ranking_snapshot(*latest_ranking_snapshot_);
-    }
 }
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void ProductHost::on_update_setting(std::string_view key, std::string_view value_json) {
-    if (!native_bridge_) {
-        return;
-    }
-
     yyjson_doc* doc = yyjson_read(value_json.data(), value_json.size(), 0);
     if (doc == nullptr) {
-        native_bridge_->post_error(
-            bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
-                                       bridge::BridgeErrorCode::InvalidSettingValue)),
-                                   .message = "Failed to parse setting value JSON"});
+        if (settings_bridge_) {
+            settings_bridge_->post_error(
+                bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
+                                           bridge::BridgeErrorCode::InvalidSettingValue)),
+                                       .message = "Failed to parse setting value JSON"});
+        }
         return;
     }
     yyjson_val* val = yyjson_doc_get_root(doc);
     if (val == nullptr) {
         yyjson_doc_free(doc);
-        native_bridge_->post_error(
-            bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
-                                       bridge::BridgeErrorCode::InvalidSettingValue)),
-                                   .message = "Empty setting value"});
+        if (settings_bridge_) {
+            settings_bridge_->post_error(
+                bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
+                                           bridge::BridgeErrorCode::InvalidSettingValue)),
+                                       .message = "Empty setting value"});
+        }
         return;
     }
 
@@ -2095,10 +2199,10 @@ void ProductHost::on_update_setting(std::string_view key, std::string_view value
                                 ? snap.total_upload_bytes_per_sec - excl_ul
                                 : 0U;
                         snap.applications = std::move(kept);
-                        if (native_bridge_ && coordinator_ &&
-                            coordinator_->state().presentation_state ==
-                                coordinator::PresentationState::PanelVisible) {
-                            native_bridge_->post_ranking_snapshot(snap);
+                        if (native_surface_) {
+                            native_surface_->on_ranking_snapshot(snap);
+                            sync_native_surface_height();
+                            static_cast<void>(native_surface_->render_if_needed());
                         }
                     }
                     updated = true;
@@ -2118,10 +2222,12 @@ void ProductHost::on_update_setting(std::string_view key, std::string_view value
     yyjson_doc_free(doc);
 
     if (!updated) {
-        native_bridge_->post_error(
-            bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
-                                       bridge::BridgeErrorCode::InvalidSettingValue)),
-                                   .message = err_msg});
+        if (settings_bridge_) {
+            settings_bridge_->post_error(
+                bridge::BridgeErrorDto{.code = std::string(bridge::to_error_code_string(
+                                           bridge::BridgeErrorCode::InvalidSettingValue)),
+                                       .message = err_msg});
+        }
         return;
     }
 
@@ -2162,6 +2268,11 @@ void ProductHost::on_update_setting(std::string_view key, std::string_view value
         coordinator_->update_config(current_config_);
         apply_coordinator_state();
         publish_surface_state();
+    }
+    sync_native_surface_config();
+    sync_native_surface_height();
+    if (native_surface_) {
+        static_cast<void>(native_surface_->render_if_needed());
     }
     apply_settings_window_chrome();
     apply_taskbar_monitor_config();
@@ -2268,6 +2379,10 @@ void ProductHost::on_set_locale(std::string_view locale) {
             }
         }
         apply_taskbar_monitor_config();
+        sync_native_surface_config();
+        if (native_surface_) {
+            static_cast<void>(native_surface_->render_if_needed());
+        }
     }
 
     const bool has_mode = next_mode.has_value();
@@ -2324,11 +2439,6 @@ void ProductHost::on_request_traffic_history() {
     const auto dto = traffic_history_store_->export_dto(current_config_.ranking.excluded_programs);
     broadcast_to_all_bridges([&dto](bridge::INativeBridge& b) { b.post_traffic_history(dto); });
 }
-
-void ProductHost::on_traffic_frame_ack() {
-    page_frame_acks_.fetch_add(1U, std::memory_order_relaxed);
-}
-
 void ProductHost::on_browse_excluded_program() {
     IFileOpenDialog* dialog = nullptr;
     const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,

@@ -17,7 +17,6 @@ export type WebCommandType =
   | 'setTheme'
   | 'setLocale'
   | 'openContextMenu'
-  | 'resizePanel'
   | 'resizeSettingsWindow'
   | 'openLogDirectory'
   | 'checkForUpdate'
@@ -25,13 +24,9 @@ export type WebCommandType =
   | 'requestConnectedApplications'
   | 'browseExcludedProgram'
   | 'requestTrafficHistory'
-  | 'trafficFrameAck'
 
 export type NativeEventType =
-  | 'trafficTick'
-  | 'rankingSnapshot'
   | 'collectorStatus'
-  | 'sessionReset'
   | 'themeChanged'
   | 'localeChanged'
   | 'configChanged'
@@ -41,31 +36,6 @@ export type NativeEventType =
   | 'connectedApplications'
   | 'trafficHistoryUpdated'
   | 'error'
-export interface TrafficTickDto {
-  seq: number
-  monotonicMs: number
-  downloadBytesPerSec: number
-  uploadBytesPerSec: number
-}
-
-export interface RankingAppDto {
-  id: string
-  executablePath: string
-  displayName: string
-  iconKey: string
-  downloadBytesPerSec: number
-  uploadBytesPerSec: number
-}
-
-export interface RankingSnapshotDto {
-  seq: number
-  monotonicMs: number
-  status: string
-  totalDownloadBytesPerSec: number
-  totalUploadBytesPerSec: number
-  applications: RankingAppDto[]
-}
-
 export interface CollectorStatusDto {
   monotonicMs: number
   etwSessionActive: boolean
@@ -76,11 +46,6 @@ export interface CollectorStatusDto {
   instanceId?: string
   isElevated?: boolean
   lastError?: string
-}
-
-export interface SessionResetDto {
-  collectorInstanceId: string
-  collectorPid: number
 }
 
 export interface ThemeChangedDto {

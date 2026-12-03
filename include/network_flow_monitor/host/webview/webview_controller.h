@@ -73,6 +73,7 @@ class WebView2Controller : public IWebViewController {
     void set_diagnostic_callback(const WebViewDiagnosticCallback& callback) override;
     [[nodiscard]] bool is_ready() const noexcept override;
     bool ensure_alive() override;
+    static void release_shared_environment_if_unused() noexcept;
 
   private:
     struct Impl;

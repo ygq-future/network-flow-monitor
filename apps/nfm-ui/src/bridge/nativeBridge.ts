@@ -3,10 +3,7 @@ import {
   WebCommandType,
   NativeEventEnvelope,
   createWebCommand,
-  TrafficTickDto,
-  RankingSnapshotDto,
   CollectorStatusDto,
-  SessionResetDto,
   ConfigChangedDto,
   UpdateSettingPayload,
   SurfaceChangedDto,
@@ -14,7 +11,6 @@ import {
   ConnectedApplicationsDto,
   TrafficHistoryDto,
 } from './bridgeTypes'
-
 declare global {
   interface Window {
     chrome?: {
@@ -174,9 +170,13 @@ export const defaultMockConfigChanged: ConfigChangedDto = {
 
 export class MockBridge extends NativeBridge {
   private timer: number | null = null
-  private seq = 1
   private currentMockConfig: ConfigChangedDto = JSON.parse(JSON.stringify(defaultMockConfigChanged))
-  private currentSurface: SurfaceChangedDto = { surface: 'capsule', pinned: false, dockSide: 'right' }
+  private currentSurface: SurfaceChangedDto = {
+    surface: 'settings',
+    pinned: false,
+    dockSide: 'right',
+    route: 'general',
+  }
   private currentUpdateStatus: UpdateStatusDto = {
     state: 'Idle',
     currentVersion: '0.3.8',
@@ -524,72 +524,18 @@ export class MockBridge extends NativeBridge {
   public startMockTicks(): void {
     if (this.timer) return
     this.timer = window.setInterval(() => {
-      const now = Date.now()
-      const mockTick: TrafficTickDto = {
-        seq: this.seq++,
-        monotonicMs: now,
-        downloadBytesPerSec: Math.floor(1024 * 500 + Math.sin(now / 1000) * 1024 * 300),
-        uploadBytesPerSec: Math.floor(1024 * 120 + Math.cos(now / 1000) * 1024 * 80),
+      const mockStatus: CollectorStatusDto = {
+        monotonicMs: Date.now(),
+        etwSessionActive: true,
+        droppedPackets: 0,
+        activePids: 18,
+        state: 'Running',
+        processId: 2844,
+        instanceId: 'mock_collector_session',
+        isElevated: true,
       }
-      this.emit('trafficTick', mockTick)
-
-      if (this.seq % 4 === 0) {
-        const mockStatus: CollectorStatusDto = {
-          monotonicMs: now,
-          etwSessionActive: true,
-          droppedPackets: 0,
-          activePids: 18,
-          state: 'Running',
-          processId: 2844,
-          instanceId: 'mock_collector_session',
-          isElevated: true,
-        }
-        this.emit('collectorStatus', mockStatus)
-
-        const mockRanking: RankingSnapshotDto = {
-          seq: Math.floor(this.seq / 4),
-          monotonicMs: now,
-          status: 'Ready',
-          totalDownloadBytesPerSec: mockTick.downloadBytesPerSec,
-          totalUploadBytesPerSec: mockTick.uploadBytesPerSec,
-          applications: [
-            {
-              id: 'app-edge',
-              executablePath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-              displayName: 'Microsoft Edge',
-              iconKey: 'msedge',
-              downloadBytesPerSec: Math.floor(mockTick.downloadBytesPerSec * 0.55),
-              uploadBytesPerSec: Math.floor(mockTick.uploadBytesPerSec * 0.42),
-            },
-            {
-              id: 'app-code',
-              executablePath: 'C:\\Users\\User\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
-              displayName: 'Visual Studio Code',
-              iconKey: 'code',
-              downloadBytesPerSec: Math.floor(mockTick.downloadBytesPerSec * 0.25),
-              uploadBytesPerSec: Math.floor(mockTick.uploadBytesPerSec * 0.35),
-            },
-            {
-              id: 'app-steam',
-              executablePath: 'C:\\Program Files (x86)\\Steam\\steam.exe',
-              displayName: 'Steam Client Bootstrapper',
-              iconKey: 'steam',
-              downloadBytesPerSec: Math.floor(mockTick.downloadBytesPerSec * 0.14),
-              uploadBytesPerSec: Math.floor(mockTick.uploadBytesPerSec * 0.15),
-            },
-            {
-              id: 'app-svchost',
-              executablePath: 'C:\\Windows\\System32\\svchost.exe',
-              displayName: 'Host Process for Windows Services',
-              iconKey: 'svchost',
-              downloadBytesPerSec: Math.floor(mockTick.downloadBytesPerSec * 0.06),
-              uploadBytesPerSec: Math.floor(mockTick.uploadBytesPerSec * 0.08),
-            },
-          ],
-        }
-        this.emit('rankingSnapshot', mockRanking)
-      }
-    }, 250)
+      this.emit('collectorStatus', mockStatus)
+    }, 1000)
   }
 
   public stopMockTicks(): void {
@@ -602,14 +548,6 @@ export class MockBridge extends NativeBridge {
   public override destroy(): void {
     this.stopMockTicks()
     super.destroy()
-  }
-
-  public mockSessionReset(instanceId: string, pid = 1234): void {
-    const reset: SessionResetDto = {
-      collectorInstanceId: instanceId,
-      collectorPid: pid,
-    }
-    this.emit('sessionReset', reset)
   }
 }
 

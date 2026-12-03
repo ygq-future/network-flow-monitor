@@ -770,3 +770,20 @@ Product Host and frontend implementation remain Ticket 01 work.
   - 全仓版本号升级至 `0.3.8`（`FILEVERSION`/`PRODUCTVERSION` 为 `0,3,8,0` / `"0.3.8"`），撰写中英双语发布说明，汇总 Explorer 重启后任务栏监控消失自愈修复（句柄生命周期治理、浮层与提示窗重建重挂、`TaskbarCreated` 顶层广播转发与 1 秒看门狗兜底、回归测试）；
   - `tools/quality.ps1 -Mode Full` 20/20 通过（clang-format 115 文件、ESLint 0 warnings、`tsc --noEmit` 0 errors、Vitest 10 passed、Debug/Release 构建与 8 组 C++ 测试、clang-tidy 0 diagnostics、MSVC `/analyze` 0 warnings、CPack 打包）；
   - `tools/package.ps1 -Configuration Release` 生成 `build/dist/NetworkFlowMonitor-0.3.8-win-x64.zip`（SHA256 `605A98754056F076057A6AEA91FBD861D2D0C18CD05FF12535545BBF92A85EC6`），归档含 13 条目，`NetworkFlowMonitor.exe` 与 `nfm-collector.exe` 文件版本均为 `0.3.8.0`。
+
+## 第五十八轮 后台零 WebView2 架构改造：胶囊与监控面板纯原生 Direct2D/DirectWrite + 设置页按需 60 秒回收 + 消除 `conhost.exe` — complete
+
+- **问题定位（实机 7 天常驻进程树取证）**：
+  - 常驻态共 10 个进程（含 7 个 `msedgewebview2.exe` 与 1 个 `conhost.exe`），私有提交 `277 MB` 中 WebView2 占 `224 MB`（81%）；更严重的是 Edge WebView2 自动更新后，长跑后台进程成为全机唯一引用旧版 `msedge.dll`（`367.8 MB`）的孤岛，导致真实物理内存独吞约 `380 MB`（`mem` 重复累加 Total WS 达 `691.8 MB`）。
+  - 设置窗口在启动时无条件预热且关闭后未释放控制器，`nfm-collector.exe` 沿用 Console 子系统导致常驻伴生 `conhost.exe`。
+- **原生浮窗渲染与动画引擎 (`surface_animation.*`, `monitor_surface_model.*`, `native_icon_cache.*`, `native_monitor_surface.*`)**：
+  - 新增纯逻辑 `CubicBezier`、`AnimatedFloat`（支持中途打断无缝衔接）与 `MonitorSurfaceModel`：1:1 复刻贴边胶囊三次方对数速率映射、双向渐变液位、自动隐藏露头、胶囊 ↔ 面板变形（320/260 ms）、240 ms 面板高度缩放与 340 ms 按 `app.id` 跟踪的 Top N 排序 FLIP 动画，以及按钮/表头/行命中测试；
+  - 新增 `NativeMonitorSurface`：基于 Direct2D（软件 32bpp PBGRA DIB 目标）+ DirectWrite（`DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES` 等宽数字与字符级省略号截断）+ `UpdateLayeredWindow`（原生每像素 Alpha 穿透，静止 0 FPS 零绘制，高 DPI 矢量绘制 `AppLogo`/Pin/Settings 图标与 32×32 LRU 进程图标缓存）；
+  - `Win32Window` 新增 `layered_native_surface` 模式，保持 `WS_EX_LAYERED` 不变并转发 `WM_RBUTTONUP`；`ProductHost` 彻底移除主浮窗 WebView2 与主桥接。
+- **按需设置页瞬时加载体验、60 秒宽限回收与无控制台采集器 (`settings_loading_surface.*`, `webview_controller.*`, `product_host.*`, `collector_main.cpp`, `src/CMakeLists.txt`)**：
+  - `ProductHost` 取消启动预热设置窗口，仅在打开设置/历史流量时按需创建 WebView2；冷启动瞬间立即弹出主题自适应原生 Direct2D 加载骨架窗（`SettingsLoadingSurface`，36 DIP 顶栏 + 可拖拽 + 可点关闭/按 Esc 取消 + 60 FPS 旋转加载环），同时让 WebView2 隐藏加载并在完成后无缝切换显示，移除 `--js-flags=--lite-mode` 启用完整 V8 JIT 加速冷启动；
+  - 关闭设置窗口后挂起并启动 60 秒回收倒计时（`kSettingsWebViewReclaimGracePeriod`），期间重开零延迟恢复，超时后销毁控制器、桥接并按引用计数归零释放 `SharedEnvironment`，让全部 `msedgewebview2.exe` 进程彻底退出；
+  - `nfm-collector.exe` 切换为 `WIN32` 子系统（`wWinMain`），彻底消除伴生 `conhost.exe`。
+- **零死代码清理与测试**：
+  - 清理前端废弃的 `DockCapsule.tsx`、`BasicMonitorPanel.tsx`、`rateMapping.ts` 及对应单测与桥接事件；清理 C++ `DataLivenessMonitor` 冗余页面回执分支与 `ResizePanel`/`TrafficFrameAck` 桥接命令；
+  - `tests/host_tests.cpp` 新增 `native_monitor_surface_suite`（覆盖三次贝塞尔/中途打断、胶囊曲线、Top N FLIP 排序与高度插值、按钮点击与收起卸载、headless Direct2D 渲染、设置页原生加载态与无缝切换、零预热 60 秒回收策略）。

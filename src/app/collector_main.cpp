@@ -25,7 +25,8 @@ int ResultCode(std::uint32_t error) noexcept {
 
 } // namespace
 
-int wmain() {
+int WINAPI wWinMain(_In_ HINSTANCE /*instance*/, _In_opt_ HINSTANCE /*prev_instance*/,
+                    _In_ LPWSTR /*cmd_line*/, _In_ int /*show_cmd*/) {
     int argument_count = 0;
     wchar_t** raw_arguments = ::CommandLineToArgvW(::GetCommandLineW(), &argument_count);
     if (raw_arguments == nullptr) {

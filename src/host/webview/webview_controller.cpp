@@ -147,8 +147,14 @@ ComPtr<ICoreWebView2Environment>& SharedEnvironment() {
     return shared_env;
 }
 
+std::size_t& ActiveControllerCount() noexcept {
+    static std::size_t active_count = 0;
+    return active_count;
+}
+
 } // namespace
 struct WebView2Controller::Impl {
+    std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     HWND parent_hwnd_{nullptr};
     std::filesystem::path static_assets_dir_;
     std::wstring last_navigated_url_{L"https://nfm.local/index.html"};
@@ -172,6 +178,28 @@ struct WebView2Controller::Impl {
     EventRegistrationToken new_window_token_{};
     EventRegistrationToken process_failed_token_{};
 
+    bool has_registered_controller_{false};
+
+    void mark_controller_registered() noexcept {
+        if (!has_registered_controller_) {
+            has_registered_controller_ = true;
+            ++ActiveControllerCount();
+        }
+    }
+
+    void release_controller_registration() noexcept {
+        if (has_registered_controller_) {
+            has_registered_controller_ = false;
+            auto& count = ActiveControllerCount();
+            if (count > 0U) {
+                --count;
+            }
+            if (count == 0U) {
+                SharedEnvironment().Reset();
+            }
+        }
+    }
+
     void reset_controller() {
         is_ready_ = false;
         is_creating_ = false;
@@ -185,8 +213,8 @@ struct WebView2Controller::Impl {
         }
         webview_.Reset();
         environment_.Reset();
+        release_controller_registration();
     }
-
     void apply_memory_target_level() const {
         if (webview_.Get() == nullptr) {
             return;
@@ -220,22 +248,26 @@ struct WebView2Controller::Impl {
                 }
             } else if (is_ready_ && !is_suspended_) {
                 is_suspended_ = true;
+                const auto alive = alive_;
                 static_cast<void>(webview_v3->TrySuspend(
-                    Callback<ICoreWebView2TrySuspendCompletedHandler>([this](HRESULT error_code,
-                                                                             BOOL is_successful)
-                                                                          -> HRESULT {
-                        // WebView2 rejects a suspend while the webview is still visible; only a
-                        // real failure is worth a diagnostic line.
-                        if (FAILED(error_code) || is_successful == FALSE) {
-                            is_suspended_ = false;
-                        }
-                        if (FAILED(error_code) && diagnostic_cb_) {
-                            diagnostic_cb_("WebView2 suspend failed (hr=" +
-                                           std::to_string(static_cast<std::uint32_t>(error_code)) +
-                                           ")");
-                        }
-                        return S_OK;
-                    }).Get()));
+                    Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                        [this, alive](HRESULT error_code, BOOL is_successful) -> HRESULT {
+                            if (!(*alive)) {
+                                return S_OK;
+                            }
+                            // WebView2 rejects a suspend while the webview is still visible; only a
+                            // real failure is worth a diagnostic line.
+                            if (FAILED(error_code) || is_successful == FALSE) {
+                                is_suspended_ = false;
+                            }
+                            if (FAILED(error_code) && diagnostic_cb_) {
+                                diagnostic_cb_(
+                                    "WebView2 suspend failed (hr=" +
+                                    std::to_string(static_cast<std::uint32_t>(error_code)) + ")");
+                            }
+                            return S_OK;
+                        })
+                        .Get()));
             }
         }
     }
@@ -243,17 +275,11 @@ struct WebView2Controller::Impl {
 WebView2Controller::WebView2Controller() : impl_(std::make_unique<Impl>()) {}
 
 WebView2Controller::~WebView2Controller() {
-    if (impl_->parent_hwnd_ != nullptr) {
-        UnsubclassWebViewChildren(impl_->parent_hwnd_);
+    if (impl_ && impl_->alive_) {
+        *impl_->alive_ = false;
     }
-    if (impl_->controller_.Get() != nullptr) {
-        impl_->controller_->Close();
-        impl_->controller_.Reset();
-    }
-    impl_->webview_.Reset();
-    impl_->environment_.Reset();
+    impl_->reset_controller();
 }
-
 bool WebView2Controller::initialize(HWND parent_hwnd,
                                     const std::filesystem::path& static_assets_dir) {
     impl_->parent_hwnd_ = parent_hwnd;
@@ -265,29 +291,40 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
         return true;
     }
     impl_->is_creating_ = true;
+    impl_->mark_controller_registered();
 
     // Browser flags must be supplied through ICoreWebView2EnvironmentOptions instead of
     // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: elevated hosts ignore the environment variable.
-    // Chromium may keep a warm spare renderer per site; this surface only needs the renderer that
-    // is actually showing content, so the spare is disabled. Native window occlusion detection
-    // stays disabled because the stage toggles WS_EX_LAYERED for click-through, and V8 lite mode
-    // trades JIT throughput for a smaller renderer heap.
+    // Chromium may keep a warm spare renderer per site; this on-demand settings surface only needs
+    // one active renderer. Keep full V8 JIT enabled for faster cold startup because WebView2 is
+    // reclaimed after the idle grace period rather than staying resident in the background.
     constexpr wchar_t kAdditionalBrowserArguments[] =
-        L"--disable-features=CalculateNativeWinOcclusion,SpareRendererForSitePerProcess "
-        L"--js-flags=--lite-mode";
-
-    auto create_controller_with_env = [this](ICoreWebView2Environment* env) -> HRESULT {
+        L"--disable-features=CalculateNativeWinOcclusion,SpareRendererForSitePerProcess";
+    const auto alive = impl_->alive_;
+    auto create_controller_with_env = [this, alive](ICoreWebView2Environment* env) -> HRESULT {
+        if (!(*alive)) {
+            return S_OK;
+        }
         if (impl_->parent_hwnd_ == nullptr || IsWindow(impl_->parent_hwnd_) == FALSE) {
             impl_->is_creating_ = false;
+            impl_->release_controller_registration();
             return E_FAIL;
         }
         impl_->environment_ = env;
         return env->CreateCoreWebView2Controller(
             impl_->parent_hwnd_,
             Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                [this](HRESULT ctrl_hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                [this, alive](HRESULT ctrl_hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (!(*alive)) {
+                        if (SUCCEEDED(ctrl_hr) && ctrl != nullptr) {
+                            static_cast<void>(ctrl->Close());
+                        }
+                        WebView2Controller::release_shared_environment_if_unused();
+                        return S_OK;
+                    }
                     impl_->is_creating_ = false;
                     if (FAILED(ctrl_hr) || ctrl == nullptr) {
+                        impl_->release_controller_registration();
                         SharedEnvironment().Reset();
                         return ctrl_hr;
                     }
@@ -295,9 +332,9 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     ctrl->get_CoreWebView2(&impl_->webview_);
 
                     if (impl_->webview_.Get() == nullptr) {
+                        impl_->reset_controller();
                         return E_FAIL;
                     }
-
                     // Configure settings
                     ComPtr<ICoreWebView2Settings> settings;
                     if (SUCCEEDED(impl_->webview_->get_Settings(&settings)) &&
@@ -358,8 +395,12 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     // Message received handler
                     impl_->webview_->add_WebMessageReceived(
                         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                            [this](ICoreWebView2* /*sender*/,
-                                   ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                            [this,
+                             alive](ICoreWebView2* /*sender*/,
+                                    ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                if (!(*alive)) {
+                                    return S_OK;
+                                }
                                 LPWSTR msg_raw = nullptr;
                                 HRESULT str_hr = args->TryGetWebMessageAsString(&msg_raw);
                                 if (FAILED(str_hr) || msg_raw == nullptr) {
@@ -387,8 +428,12 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     // Navigation completed handler
                     impl_->webview_->add_NavigationCompleted(
                         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                            [this](ICoreWebView2* /*sender*/,
-                                   ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                            [this,
+                             alive](ICoreWebView2* /*sender*/,
+                                    ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                                if (!(*alive)) {
+                                    return S_OK;
+                                }
                                 BOOL is_success = FALSE;
                                 args->get_IsSuccess(&is_success);
                                 int http_status = 200;
@@ -404,8 +449,11 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
 
                     impl_->webview_->add_ProcessFailed(
                         Callback<ICoreWebView2ProcessFailedEventHandler>(
-                            [this](ICoreWebView2* /*sender*/,
-                                   ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                            [this, alive](ICoreWebView2* /*sender*/,
+                                          ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                if (!(*alive)) {
+                                    return S_OK;
+                                }
                                 COREWEBVIEW2_PROCESS_FAILED_KIND kind =
                                     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
                                 if (args != nullptr) {
@@ -494,10 +542,15 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, user_data_dir.c_str(), environment_options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [this, create_controller_with_env](HRESULT env_hr,
-                                               ICoreWebView2Environment* env) -> HRESULT {
+            [this, alive, create_controller_with_env](HRESULT env_hr,
+                                                      ICoreWebView2Environment* env) -> HRESULT {
+                if (!(*alive)) {
+                    WebView2Controller::release_shared_environment_if_unused();
+                    return S_OK;
+                }
                 if (FAILED(env_hr) || env == nullptr) {
                     impl_->is_creating_ = false;
+                    impl_->release_controller_registration();
                     if (impl_->diagnostic_cb_) {
                         impl_->diagnostic_cb_("WebView2 environment creation failed (hr=" +
                                               std::to_string(static_cast<long long>(env_hr)) + ")");
@@ -511,6 +564,7 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
 
     if (FAILED(hr)) {
         impl_->is_creating_ = false;
+        impl_->release_controller_registration();
         if (impl_->diagnostic_cb_) {
             impl_->diagnostic_cb_("CreateCoreWebView2EnvironmentWithOptions failed (hr=" +
                                   std::to_string(static_cast<long long>(hr)) + ")");
@@ -674,6 +728,12 @@ bool WebView2Controller::ensure_alive() {
     auto assets = impl_->static_assets_dir_;
     impl_->reset_controller();
     return initialize(hwnd, assets);
+}
+
+void WebView2Controller::release_shared_environment_if_unused() noexcept {
+    if (ActiveControllerCount() == 0U) {
+        SharedEnvironment().Reset();
+    }
 }
 
 } // namespace nfm::host::webview

@@ -287,7 +287,6 @@ bool BridgeDispatcher::parse_web_command(std::string_view raw_json, WebCommand* 
                 }
                 break;
             }
-            case WebCommandType::ResizePanel:
             case WebCommandType::ResizeSettingsWindow: {
                 yyjson_val* h_val = yyjson_obj_get(payload_val, "heightDip");
                 if (h_val != nullptr && yyjson_is_int(h_val)) {
@@ -371,11 +370,6 @@ bool BridgeDispatcher::dispatch_web_message(std::string_view raw_json, BridgeErr
     case WebCommandType::OpenContextMenu:
         handler_->on_open_context_menu(cmd.screen_x.value_or(-1), cmd.screen_y.value_or(-1));
         break;
-    case WebCommandType::ResizePanel:
-        if (cmd.panel_height_dip.has_value()) {
-            handler_->on_resize_panel(*cmd.panel_height_dip);
-        }
-        break;
     case WebCommandType::ResizeSettingsWindow:
         if (cmd.panel_height_dip.has_value()) {
             handler_->on_resize_settings_window(*cmd.panel_height_dip);
@@ -398,9 +392,6 @@ bool BridgeDispatcher::dispatch_web_message(std::string_view raw_json, BridgeErr
         break;
     case WebCommandType::RequestTrafficHistory:
         handler_->on_request_traffic_history();
-        break;
-    case WebCommandType::TrafficFrameAck:
-        handler_->on_traffic_frame_ack();
         break;
     default:
         if (error_out != nullptr) {

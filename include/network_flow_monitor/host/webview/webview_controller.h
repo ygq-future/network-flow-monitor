@@ -20,6 +20,7 @@ namespace nfm::host::webview {
 using WebMessageReceivedCallback = std::function<void(std::string_view message_json)>;
 using NavigationCompletedCallback = std::function<void(bool success, int http_status)>;
 using WebViewDiagnosticCallback = std::function<void(std::string_view diagnostic)>;
+using RasterizationScaleChangedCallback = std::function<void(double scale)>;
 
 class IWebViewController {
   public:
@@ -45,6 +46,11 @@ class IWebViewController {
     virtual void set_message_callback(WebMessageReceivedCallback callback) = 0;
     virtual void set_navigation_callback(NavigationCompletedCallback callback) = 0;
     virtual void set_diagnostic_callback(const WebViewDiagnosticCallback& /*callback*/) {}
+    virtual void set_rasterization_scale_callback(
+        const RasterizationScaleChangedCallback& /*callback*/) {}
+    [[nodiscard]] virtual double rasterization_scale() const noexcept {
+        return 0.0;
+    }
     [[nodiscard]] virtual bool is_ready() const noexcept = 0;
     virtual bool ensure_alive() = 0;
 };
@@ -71,6 +77,9 @@ class WebView2Controller : public IWebViewController {
     void set_message_callback(WebMessageReceivedCallback callback) override;
     void set_navigation_callback(NavigationCompletedCallback callback) override;
     void set_diagnostic_callback(const WebViewDiagnosticCallback& callback) override;
+    void set_rasterization_scale_callback(
+        const RasterizationScaleChangedCallback& callback) override;
+    [[nodiscard]] double rasterization_scale() const noexcept override;
     [[nodiscard]] bool is_ready() const noexcept override;
     bool ensure_alive() override;
     static void release_shared_environment_if_unused() noexcept;

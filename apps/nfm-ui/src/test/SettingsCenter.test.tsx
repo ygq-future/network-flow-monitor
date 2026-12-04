@@ -331,4 +331,121 @@ describe('SettingsCenter', () => {
     fireEvent.click(closeBtn)
     expect(handleBack).toHaveBeenCalledTimes(1)
   })
+
+  it('avoids transient scrollbar flash during tab resize and enables overflow-y-auto only when clamped', () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    const originalInnerHeight = window.innerHeight
+    let resizeCallback: ResizeObserverCallback | null = null
+    const observedElements: Element[] = []
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb
+      }
+      observe(target: Element) {
+        observedElements.push(target)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+
+    try {
+      vi.useFakeTimers()
+      const bridge = new MockBridge(false)
+      const spySend = vi.spyOn(bridge, 'sendCommand')
+      const { container } = renderWithProviders(<SettingsCenter initialTab="taskbar" />, bridge)
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+
+      const header = container.querySelector('header') as HTMLElement
+      const scrollWrapper = header.nextElementSibling as HTMLElement
+      const contentEl = scrollWrapper.firstElementChild as HTMLElement
+
+      // When content fits within 640 DIP, keep overflow-y-hidden even if current viewport is mid-animation
+      expect(scrollWrapper.className).toContain('overflow-y-hidden')
+      expect(scrollWrapper.className).not.toContain('overflow-y-auto')
+      expect(contentEl.className).toContain('shrink-0')
+      expect(observedElements).toContain(header)
+      expect(observedElements).toContain(contentEl)
+
+      const headerHeight = 36
+      let contentHeight = 339.875
+      vi.spyOn(header, 'getBoundingClientRect').mockImplementation(
+        () =>
+          ({
+            height: headerHeight,
+            width: 520,
+            top: 0,
+            left: 0,
+            bottom: headerHeight,
+            right: 520,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      )
+      vi.spyOn(contentEl, 'getBoundingClientRect').mockImplementation(
+        () =>
+          ({
+            height: contentHeight,
+            width: 520,
+            top: 36,
+            left: 0,
+            bottom: 36 + contentHeight,
+            right: 520,
+            x: 0,
+            y: 36,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      )
+      Object.defineProperty(contentEl, 'scrollHeight', {
+        configurable: true,
+        get: () => Math.round(contentHeight),
+      })
+
+      // Height-only window resize events during animation must not spam resizeSettingsWindow or flash scrollbars
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
+      spySend.mockClear()
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver)
+      })
+      expect(spySend).toHaveBeenCalledWith('resizeSettingsWindow', { heightDip: 376 })
+      expect(scrollWrapper.className).toContain('overflow-y-hidden')
+
+      spySend.mockClear()
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(spySend).not.toHaveBeenCalled()
+
+      // If viewport settles smaller than desired height (monitor work-area clamp), enable scrolling after settle
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(scrollWrapper.className).toContain('overflow-y-auto')
+      // Reset viewport height and grow content past 640 DIP -> clamps at 640 and keeps overflow-y-auto
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+      contentHeight = 720
+      spySend.mockClear()
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver)
+      })
+      expect(spySend).toHaveBeenCalledWith('resizeSettingsWindow', { heightDip: 640 })
+      expect(scrollWrapper.className).toContain('overflow-y-auto')
+
+      // Shrinking back within 640 DIP immediately disables scrollbar again to prevent transient reflow
+      contentHeight = 296
+      spySend.mockClear()
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver)
+      })
+      expect(spySend).toHaveBeenCalledWith('resizeSettingsWindow', { heightDip: 332 })
+      expect(scrollWrapper.className).toContain('overflow-y-hidden')
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight })
+      globalThis.ResizeObserver = originalResizeObserver
+    }
+  })
 })

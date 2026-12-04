@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
 #include <string_view>
@@ -142,6 +143,7 @@ class Win32Window {
     void perform_system_move() noexcept;
     void show_context_menu(const ContextMenuOptions& options);
     static std::vector<surface::MonitorArea> enumerate_monitors();
+    [[nodiscard]] static std::optional<surface::MonitorArea> monitor_area_for_window(HWND hwnd);
     [[nodiscard]] static bool is_foreground_fullscreen_on_same_monitor(HWND product_window);
     [[nodiscard]] static bool is_system_dark_mode() noexcept;
     [[nodiscard]] static surface::DragThresholdPx system_drag_threshold() noexcept;

@@ -73,6 +73,52 @@ std::int32_t auto_hide_taskbar_reservation_px(const RECT& monitor_rect, UINT edg
     return MulDiv(kAutoHideTaskbarReservationDip, static_cast<int>(dpi), 96);
 }
 
+[[nodiscard]] std::optional<surface::MonitorArea> monitor_area_from_hmonitor(HMONITOR hmon) {
+    if (hmon == nullptr) {
+        return std::nullopt;
+    }
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(MONITORINFOEXW);
+    if (GetMonitorInfoW(hmon, &mi) == 0) {
+        return std::nullopt;
+    }
+    UINT dpi_x = 96;
+    UINT dpi_y = 96;
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore != nullptr) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        // NOLINTNEXTLINE(clang-diagnostic-cast-function-type)
+        auto* get_dpi_fn =
+            reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"));
+        if (get_dpi_fn != nullptr) {
+            get_dpi_fn(hmon, 0 /*MDT_EFFECTIVE_DPI*/, &dpi_x, &dpi_y);
+        }
+        FreeLibrary(shcore);
+    }
+    const bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    return surface::MonitorArea{
+        .monitor_id = display_device_id(mi.szDevice),
+        .left_px = mi.rcMonitor.left,
+        .top_px = mi.rcMonitor.top,
+        .right_px = mi.rcMonitor.right,
+        .bottom_px = mi.rcMonitor.bottom,
+        .work_left_px = mi.rcWork.left,
+        .work_top_px = mi.rcWork.top,
+        .work_right_px = mi.rcWork.right,
+        .work_bottom_px = mi.rcWork.bottom,
+        .auto_hide_left_reservation_px =
+            auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_LEFT, dpi_x),
+        .auto_hide_top_reservation_px =
+            auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_TOP, dpi_x),
+        .auto_hide_right_reservation_px =
+            auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_RIGHT, dpi_x),
+        .auto_hide_bottom_reservation_px =
+            auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_BOTTOM, dpi_x),
+        .is_primary = is_primary,
+        .dpi = dpi_x,
+    };
+}
+
 } // namespace
 
 std::chrono::milliseconds tick_elapsed_from_counter_delta(
@@ -539,44 +585,8 @@ std::vector<surface::MonitorArea> Win32Window::enumerate_monitors() {
         [](HMONITOR hmon, HDC /*hdc*/, LPRECT /*lprc*/, LPARAM lparam) -> BOOL {
             // NOLINTNEXTLINE(performance-no-int-to-ptr)
             auto* d = reinterpret_cast<EnumData*>(lparam);
-            MONITORINFOEXW mi{};
-            mi.cbSize = sizeof(MONITORINFOEXW);
-            if (GetMonitorInfoW(hmon, &mi) != 0) {
-                UINT dpi_x = 96;
-                UINT dpi_y = 96;
-                HMODULE shcore = LoadLibraryW(L"shcore.dll");
-                if (shcore != nullptr) {
-                    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-                    // NOLINTNEXTLINE(clang-diagnostic-cast-function-type)
-                    auto* get_dpi_fn = reinterpret_cast<GetDpiForMonitorFn>(
-                        GetProcAddress(shcore, "GetDpiForMonitor"));
-                    if (get_dpi_fn != nullptr) {
-                        get_dpi_fn(hmon, 0 /*MDT_EFFECTIVE_DPI*/, &dpi_x, &dpi_y);
-                    }
-                    FreeLibrary(shcore);
-                }
-                bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-                d->monitors->push_back(surface::MonitorArea{
-                    .monitor_id = display_device_id(mi.szDevice),
-                    .left_px = mi.rcMonitor.left,
-                    .top_px = mi.rcMonitor.top,
-                    .right_px = mi.rcMonitor.right,
-                    .bottom_px = mi.rcMonitor.bottom,
-                    .work_left_px = mi.rcWork.left,
-                    .work_top_px = mi.rcWork.top,
-                    .work_right_px = mi.rcWork.right,
-                    .work_bottom_px = mi.rcWork.bottom,
-                    .auto_hide_left_reservation_px =
-                        auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_LEFT, dpi_x),
-                    .auto_hide_top_reservation_px =
-                        auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_TOP, dpi_x),
-                    .auto_hide_right_reservation_px =
-                        auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_RIGHT, dpi_x),
-                    .auto_hide_bottom_reservation_px =
-                        auto_hide_taskbar_reservation_px(mi.rcMonitor, ABE_BOTTOM, dpi_x),
-                    .is_primary = is_primary,
-                    .dpi = dpi_x,
-                });
+            if (auto area = monitor_area_from_hmonitor(hmon); area.has_value()) {
+                d->monitors->push_back(std::move(*area));
             }
             return TRUE;
         },
@@ -603,6 +613,13 @@ std::vector<surface::MonitorArea> Win32Window::enumerate_monitors() {
         });
     }
     return result;
+}
+
+std::optional<surface::MonitorArea> Win32Window::monitor_area_for_window(HWND hwnd) {
+    if (hwnd == nullptr || IsWindow(hwnd) == FALSE) {
+        return std::nullopt;
+    }
+    return monitor_area_from_hmonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
 }
 
 bool Win32Window::is_foreground_fullscreen_on_same_monitor(HWND product_window) {

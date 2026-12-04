@@ -3592,7 +3592,11 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                 ready_ = true;
                 return true;
             }
-            void resize(int /*width_px*/, int /*height_px*/) override {}
+            // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+            void resize(int width_px, int height_px) override {
+                last_resize_width_px_ = width_px;
+                last_resize_height_px_ = height_px;
+            }
             void set_visible(bool visible) override {
                 visible_ = visible;
             }
@@ -3608,6 +3612,13 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                 nfm::host::webview::NavigationCompletedCallback callback) override {
                 nav_cb_ = std::move(callback);
             }
+            void set_rasterization_scale_callback(
+                const nfm::host::webview::RasterizationScaleChangedCallback& callback) override {
+                scale_cb_ = callback;
+            }
+            [[nodiscard]] double rasterization_scale() const noexcept override {
+                return rasterization_scale_;
+            }
             [[nodiscard]] bool is_ready() const noexcept override {
                 return ready_;
             }
@@ -3619,6 +3630,16 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                     nav_cb_(true, 200);
                 }
             }
+            void set_rasterization_scale_and_notify(double scale) {
+                rasterization_scale_ = scale;
+                if (scale_cb_) {
+                    scale_cb_(scale);
+                }
+            }
+            int last_resize_width_px_{0};
+            int last_resize_height_px_{0};
+            double rasterization_scale_{0.0};
+            nfm::host::webview::RasterizationScaleChangedCallback scale_cb_;
             bool ready_{false};
             bool visible_{false};
             bool low_memory_{false};
@@ -3702,6 +3723,150 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                           host.is_settings_loading(),
                       "reopening after reclamation recreates settings WebView with loading UI");
 
+        // Verify effective rasterization scale (e.g., 150% monitor DPI * 110% Windows Text Size
+        // = 1.65) and work-area clamping govern settings window sizing.
+        {
+            const nfm::host::surface::MonitorArea monitor{
+                .left_px = 0,
+                .top_px = 0,
+                .right_px = 1920,
+                .bottom_px = 1080,
+                .work_left_px = 0,
+                .work_top_px = 0,
+                .work_right_px = 1920,
+                .work_bottom_px = 1008,
+                .is_primary = true,
+                .dpi = 144,
+            };
+            const auto scaled = nfm::host::app::compute_settings_window_bounds(
+                nfm::host::app::SettingsWindowSizeRequest{
+                    .width_dip = 520,
+                    .height_dip = 376.0,
+                    .effective_scale = 1.65,
+                    .work_area = monitor,
+                    .has_work_area = true,
+                    .anchor_origin_px = std::nullopt,
+                });
+            context.Check(
+                scaled.width_px == 858 && scaled.height_px == 620,
+                "compute_settings_window_bounds applies rasterization scale to width and height");
+
+            const auto clamped = nfm::host::app::compute_settings_window_bounds(
+                nfm::host::app::SettingsWindowSizeRequest{
+                    .width_dip = 520,
+                    .height_dip = 640.0,
+                    .effective_scale = 2.0,
+                    .work_area = monitor,
+                    .has_work_area = true,
+                    .anchor_origin_px = nfm::host::surface::ScreenPoint{.x_px = 100, .y_px = 500},
+                });
+            context.Check(clamped.height_px == 1008 && clamped.y_px == 0,
+                          "compute_settings_window_bounds clamps oversized height and shifts "
+                          "origin into work area");
+        }
+
+        if (last_webview != nullptr) {
+            last_webview->set_rasterization_scale_and_notify(1.65);
+            while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            // While loading overlay is still active, resizing snaps immediately.
+            host.on_resize_settings_window(260);
+            context.Check(!host.is_settings_height_animating(),
+                          "Settings window height snaps while WebView is still loading");
+
+            // Complete navigation so WebView is loaded and visible, then animate height changes.
+            last_webview->complete_navigation();
+            while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            const auto monitors = nfm::host::platform::Win32Window::enumerate_monitors();
+            const auto expected_165 = nfm::host::app::compute_settings_window_bounds(
+                nfm::host::app::SettingsWindowSizeRequest{
+                    .width_dip = 520,
+                    .height_dip = 376.0,
+                    .effective_scale = 1.65,
+                    .work_area =
+                        monitors.empty() ? nfm::host::surface::MonitorArea{} : monitors.front(),
+                    .has_work_area = !monitors.empty(),
+                    .anchor_origin_px = std::nullopt,
+                });
+            const auto initial_bounds = host.current_settings_window_bounds_px();
+            host.on_resize_settings_window(376);
+            if (host.is_settings_height_animating()) {
+                host.on_surface_clock_tick(std::chrono::milliseconds{60});
+                const auto mid_bounds = host.current_settings_window_bounds_px();
+                context.Check(initial_bounds.has_value() && mid_bounds.has_value() &&
+                                  mid_bounds->height_px > initial_bounds->height_px &&
+                                  mid_bounds->height_px < expected_165.height_px,
+                              "Settings window height animates smoothly through intermediate "
+                              "values");
+                host.on_surface_clock_tick(std::chrono::milliseconds{200});
+                context.Check(!host.is_settings_height_animating(),
+                              "Settings window height animation settles after transition duration");
+            }
+            const auto bounds = host.current_settings_window_bounds_px();
+            context.Check(
+                !nfm::host::platform::Win32Window::monitor_area_for_window(nullptr).has_value(),
+                "monitor_area_for_window(nullptr) returns nullopt");
+            context.Check(bounds.has_value() && bounds->width_px == expected_165.width_px &&
+                              bounds->height_px == expected_165.height_px &&
+                              last_webview->last_resize_width_px_ == bounds->width_px &&
+                              last_webview->last_resize_height_px_ == bounds->height_px,
+                          "ProductHost resizes settings window and WebView using effective "
+                          "rasterization scale");
+
+            // Mid-flight interruption redirects smoothly to a new target height.
+            host.on_resize_settings_window(500);
+            if (host.is_settings_height_animating()) {
+                host.on_surface_clock_tick(std::chrono::milliseconds{70});
+                host.on_resize_settings_window(320);
+                host.on_surface_clock_tick(std::chrono::milliseconds{220});
+            }
+            const auto expected_320 = nfm::host::app::compute_settings_window_bounds(
+                nfm::host::app::SettingsWindowSizeRequest{
+                    .width_dip = 520,
+                    .height_dip = 320.0,
+                    .effective_scale = 1.65,
+                    .work_area =
+                        monitors.empty() ? nfm::host::surface::MonitorArea{} : monitors.front(),
+                    .has_work_area = !monitors.empty(),
+                    .anchor_origin_px = std::nullopt,
+                });
+            const auto interrupted = host.current_settings_window_bounds_px();
+            context.Check(interrupted.has_value() &&
+                              interrupted->height_px == expected_320.height_px &&
+                              !host.is_settings_height_animating(),
+                          "Interrupted settings height animation settles at latest target height");
+
+            host.on_resize_settings_window(376);
+            if (host.is_settings_height_animating()) {
+                host.on_surface_clock_tick(std::chrono::milliseconds{220});
+            }
+            last_webview->set_rasterization_scale_and_notify(1.80);
+            while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            const auto rescaled = host.current_settings_window_bounds_px();
+            const auto expected_180 = nfm::host::app::compute_settings_window_bounds(
+                nfm::host::app::SettingsWindowSizeRequest{
+                    .width_dip = 520,
+                    .height_dip = 376.0,
+                    .effective_scale = 1.80,
+                    .work_area =
+                        monitors.empty() ? nfm::host::surface::MonitorArea{} : monitors.front(),
+                    .has_work_area = !monitors.empty(),
+                    .anchor_origin_px = std::nullopt,
+                });
+            context.Check(rescaled.has_value() && rescaled->width_px == expected_180.width_px &&
+                              rescaled->height_px == expected_180.height_px &&
+                              last_webview->last_resize_width_px_ == rescaled->width_px &&
+                              last_webview->last_resize_height_px_ == rescaled->height_px,
+                          "RasterizationScaleChanged callback re-syncs settings window bounds");
+        }
         host.shutdown();
         std::filesystem::remove_all(temp_dir, ec);
     }

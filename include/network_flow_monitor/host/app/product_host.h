@@ -22,11 +22,31 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace nfm::host::app {
+
+struct SettingsWindowBoundsPx {
+    int x_px{0};
+    int y_px{0};
+    int width_px{0};
+    int height_px{0};
+};
+
+struct SettingsWindowSizeRequest {
+    int width_dip{520};
+    double height_dip{260.0};
+    double effective_scale{1.0};
+    surface::MonitorArea work_area{};
+    bool has_work_area{false};
+    std::optional<surface::ScreenPoint> anchor_origin_px;
+};
+
+[[nodiscard]] SettingsWindowBoundsPx compute_settings_window_bounds(
+    const SettingsWindowSizeRequest& request) noexcept;
 
 struct ProductHostOptions {
     std::filesystem::path static_assets_dir;
@@ -135,6 +155,11 @@ class ProductHost : public platform::IWindowEventListener,
     [[nodiscard]] std::chrono::milliseconds settings_reclaim_remaining() const noexcept {
         return settings_reclaim_remaining_;
     }
+    [[nodiscard]] bool is_settings_height_animating() const noexcept {
+        return settings_height_anim_.is_active();
+    }
+    [[nodiscard]] std::optional<SettingsWindowBoundsPx> current_settings_window_bounds_px()
+        const noexcept;
     static constexpr std::chrono::milliseconds kSettingsWebViewReclaimGracePeriod{60'000};
     [[nodiscard]] platform::ContextMenuOptions build_context_menu_options(
         surface::ScreenPoint screen_point,
@@ -153,6 +178,9 @@ class ProductHost : public platform::IWindowEventListener,
     void create_settings_webview();
     void close_settings_window();
     void reclaim_settings_webview();
+    [[nodiscard]] double settings_effective_scale() const noexcept;
+    [[nodiscard]] std::optional<surface::MonitorArea> settings_target_work_area() const;
+    void sync_settings_window_bounds(bool center_in_work_area);
     void apply_settings_window_chrome();
     void sync_settings_loading_options() noexcept;
     void apply_taskbar_monitor_config();
@@ -188,6 +216,7 @@ class ProductHost : public platform::IWindowEventListener,
     bool settings_webview_loaded_{false};
     std::string settings_active_route_{"general"};
     int settings_height_dip_{260};
+    surface::AnimatedFloat settings_height_anim_{260.0F};
     bridge::SurfaceKind last_published_surface_{bridge::SurfaceKind::Capsule};
     coordinator::PresentationState last_applied_presentation_state_{
         coordinator::PresentationState::CapsuleVisible};

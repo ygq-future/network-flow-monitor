@@ -15,6 +15,10 @@
 namespace nfm::host::app {
 
 namespace {
+constexpr int kSettingsSurfaceMinHeightDip = 140;
+constexpr int kSettingsSurfaceMaxHeightDip = 680;
+constexpr float kSettingsHeightTransitionMs = 200.0F;
+constexpr int kSettingsFallbackOriginPx = 120;
 constexpr int kSettingsSurfaceWidthDip = 520;
 constexpr std::chrono::milliseconds kPanelCollapseBoundsDelay{280};
 constexpr std::chrono::milliseconds kPanelShrinkBoundsDelay{240};
@@ -32,6 +36,47 @@ constexpr std::chrono::milliseconds kHistoryPushInterval{30'000};
     return false;
 }
 } // namespace
+
+SettingsWindowBoundsPx compute_settings_window_bounds(
+    const SettingsWindowSizeRequest& request) noexcept {
+    const double scale = (std::isfinite(request.effective_scale) && request.effective_scale > 0.0)
+                             ? request.effective_scale
+                             : 1.0;
+    int width_px =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(request.width_dip) * scale)));
+    int height_px =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(request.height_dip) * scale)));
+
+    int x_px = request.anchor_origin_px.has_value() ? request.anchor_origin_px->x_px
+                                                    : kSettingsFallbackOriginPx;
+    int y_px = request.anchor_origin_px.has_value() ? request.anchor_origin_px->y_px
+                                                    : kSettingsFallbackOriginPx;
+
+    if (request.has_work_area && request.work_area.work_width_px() > 0 &&
+        request.work_area.work_height_px() > 0) {
+        width_px = std::min(width_px, request.work_area.work_width_px());
+        height_px = std::min(height_px, request.work_area.work_height_px());
+        if (request.anchor_origin_px.has_value()) {
+            const int max_x = request.work_area.work_right_px - width_px;
+            const int max_y = request.work_area.work_bottom_px - height_px;
+            x_px =
+                std::clamp(request.anchor_origin_px->x_px, request.work_area.work_left_px, max_x);
+            y_px = std::clamp(request.anchor_origin_px->y_px, request.work_area.work_top_px, max_y);
+        } else {
+            x_px = request.work_area.work_left_px +
+                   ((request.work_area.work_width_px() - width_px) / 2);
+            y_px = request.work_area.work_top_px +
+                   ((request.work_area.work_height_px() - height_px) / 2);
+        }
+    }
+
+    return SettingsWindowBoundsPx{
+        .x_px = x_px,
+        .y_px = y_px,
+        .width_px = width_px,
+        .height_px = height_px,
+    };
+}
 
 ProductHost::ProductHost(ProductHostOptions options) : options_(std::move(options)) {
     const std::filesystem::path exe_path = platform::StartupRegistration::current_executable_path();
@@ -488,6 +533,9 @@ void ProductHost::on_display_change() {
     if (taskbar_speed_window_) {
         taskbar_speed_window_->sync_with_taskbar();
     }
+    if (settings_surface_visible_ && settings_window_) {
+        sync_settings_window_bounds(false);
+    }
 }
 
 void ProductHost::on_taskbar_created() {
@@ -769,6 +817,13 @@ void ProductHost::on_surface_clock_tick(std::chrono::milliseconds elapsed) {
         settings_loading_surface_.advance(elapsed);
         InvalidateRect(settings_window_->hwnd(), nullptr, FALSE);
     }
+    if (settings_height_anim_.is_active()) {
+        const bool changed = settings_height_anim_.advance(static_cast<float>(elapsed.count()));
+        if ((changed || !settings_height_anim_.is_active()) && settings_surface_visible_ &&
+            settings_window_ && settings_window_->hwnd() != nullptr) {
+            sync_settings_window_bounds(false);
+        }
+    }
     if (!settings_surface_visible_ && settings_webview_ &&
         settings_reclaim_remaining_.count() > 0) {
         if (elapsed >= settings_reclaim_remaining_) {
@@ -934,6 +989,18 @@ void ProductHost::create_settings_webview() {
     settings_webview_->set_visible(false);
     settings_webview_->set_diagnostic_callback(
         [this](std::string_view diag) { write_diagnostic_log(config::LogLevel::Error, diag); });
+    settings_webview_->set_rasterization_scale_callback([this](double /*scale*/) {
+        if (window_ != nullptr) {
+            window_->post_ui_task([this]() noexcept {
+                try {
+                    if (!is_shutting_down_ && settings_window_) {
+                        sync_settings_window_bounds(false);
+                    }
+                } catch (...) {
+                }
+            });
+        }
+    });
     settings_bridge_ = std::make_shared<bridge::NativeBridge>([this](std::string_view json) {
         if (settings_webview_ && settings_webview_->is_ready()) {
             settings_webview_->post_web_message_json(json);
@@ -992,6 +1059,7 @@ void ProductHost::create_settings_webview() {
                                     current_config_.ranking.excluded_programs));
                         }
                         if (settings_surface_visible_) {
+                            sync_settings_window_bounds(false);
                             if (settings_webview_) {
                                 settings_webview_->set_memory_target_low(false);
                                 settings_webview_->set_visible(true);
@@ -1026,16 +1094,91 @@ void ProductHost::create_settings_webview() {
     }
 }
 
-void ProductHost::ensure_settings_window() {
+double ProductHost::settings_effective_scale() const noexcept {
+    if (settings_webview_) {
+        const double webview_scale = settings_webview_->rasterization_scale();
+        if (std::isfinite(webview_scale) && webview_scale > 0.0) {
+            return webview_scale;
+        }
+    }
+    if (settings_window_ && settings_window_->hwnd() != nullptr) {
+        return settings_window_->dpi_scale();
+    }
     const auto* monitor = coordinator_ ? coordinator_->active_monitor() : nullptr;
-    const double scale = monitor != nullptr ? monitor->dpi_scale() : 1.0;
-    const int width = static_cast<int>(std::round(kSettingsSurfaceWidthDip * scale));
-    const int height = static_cast<int>(std::round(settings_height_dip_ * scale));
-    const int x =
-        monitor != nullptr ? monitor->work_left_px + ((monitor->work_width_px() - width) / 2) : 120;
-    const int y = monitor != nullptr
-                      ? monitor->work_top_px + ((monitor->work_height_px() - height) / 2)
-                      : 120;
+    return monitor != nullptr ? monitor->dpi_scale() : 1.0;
+}
+
+std::optional<surface::MonitorArea> ProductHost::settings_target_work_area() const {
+    if (settings_window_ && settings_window_->hwnd() != nullptr) {
+        if (auto area = platform::Win32Window::monitor_area_for_window(settings_window_->hwnd());
+            area.has_value()) {
+            return area;
+        }
+    }
+    if (coordinator_) {
+        if (const auto* monitor = coordinator_->active_monitor(); monitor != nullptr) {
+            return *monitor;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<SettingsWindowBoundsPx> ProductHost::current_settings_window_bounds_px()
+    const noexcept {
+    if (!settings_window_) {
+        return std::nullopt;
+    }
+    RECT rc{};
+    if (!settings_window_->get_bounds(&rc)) {
+        return std::nullopt;
+    }
+    return SettingsWindowBoundsPx{
+        .x_px = rc.left,
+        .y_px = rc.top,
+        .width_px = rc.right - rc.left,
+        .height_px = rc.bottom - rc.top,
+    };
+}
+
+void ProductHost::sync_settings_window_bounds(bool center_in_work_area) {
+    if (!settings_window_ || settings_window_->hwnd() == nullptr) {
+        return;
+    }
+    std::optional<surface::ScreenPoint> anchor_origin;
+    RECT rc{};
+    const bool has_bounds = settings_window_->get_bounds(&rc);
+    if (!center_in_work_area && has_bounds) {
+        anchor_origin = surface::ScreenPoint{.x_px = rc.left, .y_px = rc.top};
+    }
+    const auto work_area = settings_target_work_area();
+    const SettingsWindowBoundsPx target = compute_settings_window_bounds(SettingsWindowSizeRequest{
+        .width_dip = kSettingsSurfaceWidthDip,
+        .height_dip = static_cast<double>(settings_height_anim_.value()),
+        .effective_scale = settings_effective_scale(),
+        .work_area = work_area.value_or(surface::MonitorArea{}),
+        .has_work_area = work_area.has_value(),
+        .anchor_origin_px = anchor_origin,
+    });
+    if (!has_bounds || rc.left != target.x_px || rc.top != target.y_px ||
+        (rc.right - rc.left) != target.width_px || (rc.bottom - rc.top) != target.height_px) {
+        settings_window_->set_bounds(target.x_px, target.y_px, target.width_px, target.height_px);
+    }
+    if (settings_webview_) {
+        settings_webview_->resize(target.width_px, target.height_px);
+    }
+}
+
+void ProductHost::ensure_settings_window() {
+    const auto initial_work_area = settings_target_work_area();
+    const SettingsWindowBoundsPx initial_bounds =
+        compute_settings_window_bounds(SettingsWindowSizeRequest{
+            .width_dip = kSettingsSurfaceWidthDip,
+            .height_dip = static_cast<double>(settings_height_anim_.value()),
+            .effective_scale = settings_effective_scale(),
+            .work_area = initial_work_area.value_or(surface::MonitorArea{}),
+            .has_work_area = initial_work_area.has_value(),
+            .anchor_origin_px = std::nullopt,
+        });
     if (!settings_window_) {
         class SettingsWindowListener : public platform::IWindowEventListener {
           public:
@@ -1044,6 +1187,16 @@ void ProductHost::ensure_settings_window() {
             bool on_window_paint(HWND hwnd) override {
                 if (!host_->settings_webview_loaded_) {
                     return host_->settings_loading_surface_.paint(hwnd);
+                }
+                PAINTSTRUCT ps{};
+                HDC dc = BeginPaint(hwnd, &ps);
+                if (dc != nullptr) {
+                    const COLORREF bg =
+                        host_->resolve_dark_mode() ? RGB(9, 9, 11) : RGB(255, 255, 255);
+                    SetDCBrushColor(dc, bg);
+                    FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                    EndPaint(hwnd, &ps);
+                    return true;
                 }
                 return false;
             }
@@ -1158,10 +1311,10 @@ void ProductHost::ensure_settings_window() {
         platform::WindowConfig cfg{
             .title = L"Network Flow Monitor - Settings",
             .class_name = L"NetworkFlowMonitor_SettingsWindow",
-            .initial_x = x,
-            .initial_y = y,
-            .initial_width = width,
-            .initial_height = height,
+            .initial_x = initial_bounds.x_px,
+            .initial_y = initial_bounds.y_px,
+            .initial_width = initial_bounds.width_px,
+            .initial_height = initial_bounds.height_px,
             .frameless = true,
             .topmost = false,
             .tool_window = false,
@@ -1178,10 +1331,20 @@ void ProductHost::ensure_settings_window() {
     }
     if (settings_surface_visible_) {
         apply_settings_window_chrome();
+        if (settings_webview_) {
+            settings_webview_->set_memory_target_low(false);
+            settings_webview_->set_visible(settings_webview_loaded_);
+            if (settings_webview_->is_ready()) {
+                static_cast<void>(settings_webview_->ensure_alive());
+            }
+        }
         RECT rc{};
         if (GetWindowRect(settings_window_->hwnd(), &rc) == FALSE ||
             IsWindowVisible(settings_window_->hwnd()) == FALSE) {
-            settings_window_->set_bounds(x, y, width, height);
+            settings_height_anim_.snap(static_cast<float>(settings_height_dip_));
+            sync_settings_window_bounds(true);
+        } else {
+            sync_settings_window_bounds(false);
         }
         // Show the Settings window immediately with its native D2D loading overlay so cold-starting
         // WebView2 gives instant visual feedback instead of a multi-second silent stall.
@@ -1197,13 +1360,6 @@ void ProductHost::ensure_settings_window() {
         return;
     }
     if (settings_surface_visible_) {
-        if (settings_webview_) {
-            settings_webview_->set_memory_target_low(false);
-            settings_webview_->set_visible(settings_webview_loaded_);
-            if (settings_webview_->is_ready()) {
-                static_cast<void>(settings_webview_->ensure_alive());
-            }
-        }
         if (settings_bridge_) {
             settings_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
                 .surface = bridge::SurfaceKind::Settings,
@@ -1237,6 +1393,7 @@ void ProductHost::ensure_settings_window() {
 }
 
 void ProductHost::close_settings_window() {
+    settings_height_anim_.snap(static_cast<float>(settings_height_dip_));
     settings_surface_visible_ = false;
     settings_loading_surface_.release_resources();
     if (settings_webview_) {
@@ -1694,26 +1851,31 @@ void ProductHost::on_resize_panel(int height_dip) {
         }
     }
 }
-
 void ProductHost::on_resize_settings_window(int height_dip) {
-    const int clamped_dip = std::clamp(height_dip, 140, 680);
-    if (settings_height_dip_ == clamped_dip && !settings_window_) {
+    const int clamped_dip =
+        std::clamp(height_dip, kSettingsSurfaceMinHeightDip, kSettingsSurfaceMaxHeightDip);
+    const bool target_changed = (settings_height_dip_ != clamped_dip);
+    settings_height_dip_ = clamped_dip;
+    if (!settings_window_ || settings_window_->hwnd() == nullptr) {
+        settings_height_anim_.snap(static_cast<float>(clamped_dip));
         return;
     }
-    settings_height_dip_ = clamped_dip;
-    if (settings_window_ && settings_window_->hwnd() != nullptr) {
-        const double scale = settings_window_->dpi_scale();
-        const int width_px = static_cast<int>(std::round(kSettingsSurfaceWidthDip * scale));
-        const int height_px = static_cast<int>(std::round(settings_height_dip_ * scale));
-        RECT rc{};
-        if (GetWindowRect(settings_window_->hwnd(), &rc) != FALSE) {
-            if ((rc.right - rc.left) != width_px || (rc.bottom - rc.top) != height_px) {
-                settings_window_->set_bounds(rc.left, rc.top, width_px, height_px);
-                if (settings_webview_) {
-                    settings_webview_->resize(width_px, height_px);
-                }
-            }
-        }
+    const bool can_animate = settings_surface_visible_ && settings_webview_loaded_ &&
+                             IsWindowVisible(settings_window_->hwnd()) != FALSE &&
+                             !system_prefers_reduced_motion();
+    if (!can_animate) {
+        settings_height_anim_.snap(static_cast<float>(clamped_dip));
+        sync_settings_window_bounds(false);
+        return;
+    }
+    if (target_changed ||
+        (!settings_height_anim_.is_active() &&
+         std::fabs(settings_height_anim_.value() - static_cast<float>(clamped_dip)) >= 0.5F)) {
+        settings_height_anim_.animate_to(surface::FloatTransitionSpec{
+            .target = static_cast<float>(clamped_dip),
+            .duration_ms = kSettingsHeightTransitionMs,
+            .curve = surface::kEasePanelOut,
+        });
     }
 }
 void ProductHost::on_open_settings(std::string_view route) {

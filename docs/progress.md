@@ -787,3 +787,18 @@ Product Host and frontend implementation remain Ticket 01 work.
 - **零死代码清理与测试**：
   - 清理前端废弃的 `DockCapsule.tsx`、`BasicMonitorPanel.tsx`、`rateMapping.ts` 及对应单测与桥接事件；清理 C++ `DataLivenessMonitor` 冗余页面回执分支与 `ResizePanel`/`TrafficFrameAck` 桥接命令；
   - `tests/host_tests.cpp` 新增 `native_monitor_surface_suite`（覆盖三次贝塞尔/中途打断、胶囊曲线、Top N FLIP 排序与高度插值、按钮点击与收起卸载、headless Direct2D 渲染、设置页原生加载态与无缝切换、零预热 60 秒回收策略）。
+
+## 第五十九轮 设置窗口缩放对齐、平滑高度过渡与防滚动条闪动修复 — complete
+
+- **问题根因 (`webview_controller.*`, `product_host.*`, `SettingsCenter.tsx`)**：
+  - `WebView2Controller` 启用 `COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS` 与 `ShouldDetectMonitorScaleChanges(TRUE)` 后，WebView2 实际光栅化倍率 `RasterizationScale` 为 `Monitor DPI × Windows TextScaleFactor`（例如 Windows「辅助功能 → 文本大小」> 100% 时）；但前端 `scrollHeight` 仅测得 CSS 像素，且宿主 `ProductHost` 仅按 `Win32Window::dpi_scale()` 计算设置窗口物理宽高，导致内容绘制倍率大于窗口容器倍率而被底部裁剪；
+  - `ProductHost::on_resize_settings_window` 沿用当前窗口左上角而不根据目标显示器工作区（`MonitorArea` work rect）钳制尺寸与坐标，且高度变化直接跳变、未加过渡动画与主题背景补绘；
+  - `SettingsCenter.tsx` 以固定 `38 + contentRef.scrollHeight` 估算高度且无条件使用 `overflow-hidden` 或 `overflow-y-auto`：前者在超限时裁剪，后者在切换到更高标签页、窗口尚未放大到位前会闪现 5 px 纵向滚动条并挤压文本/控件，放大完成后再消失导致横向跳动。
+- **修复 (`win32_window.*`, `webview_controller.*`, `product_host.*`, `SettingsCenter.tsx`, `index.css`)**：
+  - `Win32Window` 新增 `monitor_area_for_window(HWND)` 复用单显示器解析逻辑，精确定位设置窗口所在显示器的工作区；
+  - `IWebViewController` / `WebView2Controller` 读取并缓存 `ICoreWebView2Controller3::get_RasterizationScale`，监听 `add_RasterizationScaleChanged` 并在 `set_visible(true)` / 导航完成时刷新并回调通知宿主；
+  - `ProductHost` 抽取 `compute_settings_window_bounds`，以 `effective_scale`（优先采用 WebView2 `rasterization_scale()`，未就绪时回退窗口 `dpi_scale()`）计算物理宽高并按所在显示器工作区钳制；新增 `AnimatedFloat` 驱动的 `200 ms` `kEasePanelOut` 高度过渡动画（支持中途无缝重定向并遵循系统减弱动画设置），同时在 `on_window_paint` 为已加载 WebView2 的未覆盖边缘补绘主题色背景以消除扩窗闪烁；
+  - `SettingsCenter.tsx` 改用 `headerRef` + `contentRef` 实测高度（配合 `ResizeObserver`、宽度变更重测与 `document.fonts.ready`），仅在超过 `640 DIP` 上限或动画稳定后确认被工作区高度钳制时才开启 `overflow-y-auto`（其余情况保持 `overflow-y-hidden` 彻底消除切换/扩窗期间的滚动条闪动与内容横向跳变），并为标签页切换补充 `150 ms` 渐显过渡。
+- **测试 (`tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`)**：
+  - C++ `host_tests.cpp` 补充 `compute_settings_window_bounds` 在 `1.65x`（`150% DPI × 110% 文本大小`）及超工作区钳制下的断言，并验证 `ProductHost` 与 `FakeSettingsWebView` 在加载期直达、已加载期平滑插值与中途打断重定位、`on_resize_settings_window` 及 `RasterizationScaleChanged` 下的物理尺寸同步；
+  - 前端 `SettingsCenter.test.tsx` 校验在 `<= 640 DIP` 过渡期间即使视口较矮也不闪出滚动条、不重复刷屏发送指令，仅在动画稳定后确被工作区钳制或内容超过 `640 DIP` 时开启 `overflow-y-auto`。

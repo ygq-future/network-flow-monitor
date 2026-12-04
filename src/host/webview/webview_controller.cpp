@@ -165,6 +165,8 @@ struct WebView2Controller::Impl {
     WebMessageReceivedCallback message_cb_;
     NavigationCompletedCallback navigation_cb_;
     WebViewDiagnosticCallback diagnostic_cb_;
+    RasterizationScaleChangedCallback scale_changed_cb_;
+    double rasterization_scale_{0.0};
     bool is_ready_{false};
     bool is_creating_{false};
     bool desired_visible_{true};
@@ -177,6 +179,7 @@ struct WebView2Controller::Impl {
     EventRegistrationToken navigation_token_{};
     EventRegistrationToken new_window_token_{};
     EventRegistrationToken process_failed_token_{};
+    EventRegistrationToken rasterization_scale_token_{};
 
     bool has_registered_controller_{false};
 
@@ -208,12 +211,34 @@ struct WebView2Controller::Impl {
             UnsubclassWebViewChildren(parent_hwnd_);
         }
         if (controller_.Get() != nullptr) {
+            if (rasterization_scale_token_.value != 0) {
+                ComPtr<ICoreWebView2Controller3> ctrl3;
+                if (SUCCEEDED(controller_.As(&ctrl3)) && ctrl3.Get() != nullptr) {
+                    static_cast<void>(
+                        ctrl3->remove_RasterizationScaleChanged(rasterization_scale_token_));
+                }
+                rasterization_scale_token_ = {};
+            }
             controller_->Close();
             controller_.Reset();
         }
+        rasterization_scale_ = 0.0;
         webview_.Reset();
         environment_.Reset();
         release_controller_registration();
+    }
+
+    void refresh_rasterization_scale() noexcept {
+        if (controller_.Get() == nullptr) {
+            return;
+        }
+        ComPtr<ICoreWebView2Controller3> ctrl3;
+        if (SUCCEEDED(controller_.As(&ctrl3)) && ctrl3.Get() != nullptr) {
+            double scale = 0.0;
+            if (SUCCEEDED(ctrl3->get_RasterizationScale(&scale)) && scale > 0.0) {
+                rasterization_scale_ = scale;
+            }
+        }
     }
     void apply_memory_target_level() const {
         if (webview_.Get() == nullptr) {
@@ -438,6 +463,7 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                                 args->get_IsSuccess(&is_success);
                                 int http_status = 200;
                                 SubclassWebViewChildren(impl_->parent_hwnd_);
+                                impl_->refresh_rasterization_scale();
                                 if (impl_->navigation_cb_) {
                                     impl_->navigation_cb_(is_success == TRUE, http_status);
                                 }
@@ -505,6 +531,34 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     if (SUCCEEDED(impl_->controller_.As(&ctrl3)) && ctrl3.Get() != nullptr) {
                         ctrl3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
                         ctrl3->put_ShouldDetectMonitorScaleChanges(TRUE);
+                        double initial_scale = 0.0;
+                        if (SUCCEEDED(ctrl3->get_RasterizationScale(&initial_scale)) &&
+                            initial_scale > 0.0) {
+                            impl_->rasterization_scale_ = initial_scale;
+                        }
+                        static_cast<void>(ctrl3->add_RasterizationScaleChanged(
+                            Callback<ICoreWebView2RasterizationScaleChangedEventHandler>(
+                                [this, alive](ICoreWebView2Controller* sender,
+                                              IUnknown* /*args*/) -> HRESULT {
+                                    if (!(*alive) || sender == nullptr) {
+                                        return S_OK;
+                                    }
+                                    ComPtr<ICoreWebView2Controller3> c3;
+                                    if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&c3))) &&
+                                        c3.Get() != nullptr) {
+                                        double scale = 0.0;
+                                        if (SUCCEEDED(c3->get_RasterizationScale(&scale)) &&
+                                            scale > 0.0) {
+                                            impl_->rasterization_scale_ = scale;
+                                            if (impl_->scale_changed_cb_) {
+                                                impl_->scale_changed_cb_(scale);
+                                            }
+                                        }
+                                    }
+                                    return S_OK;
+                                })
+                                .Get(),
+                            &impl_->rasterization_scale_token_));
                     }
 
                     // Resize controller to parent HWND client rect
@@ -517,6 +571,9 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     SubclassWebViewChildren(impl_->parent_hwnd_);
                     impl_->is_ready_ = true;
                     impl_->apply_memory_and_suspension_state();
+                    if (impl_->scale_changed_cb_ && impl_->rasterization_scale_ > 0.0) {
+                        impl_->scale_changed_cb_(impl_->rasterization_scale_);
+                    }
                     // Navigate to target URL
                     navigate(impl_->last_navigated_url_);
                     return S_OK;
@@ -610,6 +667,7 @@ void WebView2Controller::set_visible(bool visible) {
     impl_->desired_visible_ = visible;
     if (impl_->controller_.Get() != nullptr) {
         if (visible) {
+            impl_->refresh_rasterization_scale();
             impl_->apply_memory_and_suspension_state();
             impl_->controller_->put_IsVisible(TRUE);
         } else {
@@ -686,6 +744,14 @@ void WebView2Controller::set_navigation_callback(NavigationCompletedCallback cal
 }
 void WebView2Controller::set_diagnostic_callback(const WebViewDiagnosticCallback& callback) {
     impl_->diagnostic_cb_ = callback;
+}
+void WebView2Controller::set_rasterization_scale_callback(
+    const RasterizationScaleChangedCallback& callback) {
+    impl_->scale_changed_cb_ = callback;
+}
+
+double WebView2Controller::rasterization_scale() const noexcept {
+    return impl_->rasterization_scale_;
 }
 
 bool WebView2Controller::is_ready() const noexcept {

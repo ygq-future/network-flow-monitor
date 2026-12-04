@@ -802,3 +802,13 @@ Product Host and frontend implementation remain Ticket 01 work.
 - **测试 (`tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`)**：
   - C++ `host_tests.cpp` 补充 `compute_settings_window_bounds` 在 `1.65x`（`150% DPI × 110% 文本大小`）及超工作区钳制下的断言，并验证 `ProductHost` 与 `FakeSettingsWebView` 在加载期直达、已加载期平滑插值与中途打断重定位、`on_resize_settings_window` 及 `RasterizationScaleChanged` 下的物理尺寸同步；
   - 前端 `SettingsCenter.test.tsx` 校验在 `<= 640 DIP` 过渡期间即使视口较矮也不闪出滚动条、不重复刷屏发送指令，仅在动画稳定后确被工作区钳制或内容超过 `640 DIP` 时开启 `overflow-y-auto`。
+
+## 第六十轮 原生监控面板字体清晰度与字重对齐修复 — complete
+
+- **根因分析 (`native_monitor_surface.cpp`)**：
+  - `ensure_text_formats` 在中文界面下统一使用 `Microsoft YaHei UI` 作为 UI 字体；该字体家族仅内置 290/400/700 字重，导致 `app_name_format_` 请求的 `DWRITE_FONT_WEIGHT_MEDIUM`（500）被 DirectWrite 向下回退为较细的 400 Regular，拉丁字母笔画偏细，与同行的 `Cascadia Mono`（DirectWrite 匹配至 600 SemiBold）形成明显落差；
+  - `ensure_render_target` 全局强制 `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE`，未绑定显示器 `IDWriteRenderingParams`，且 `draw_panel` 推入圆角裁剪层 `card_clip_layer` 时未携带 `D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE`，致使高 DPI 下的 11 DIP 小字在实色不透明面板背景上丧失 ClearType 亚像素锐利度，呈现发虚、偏细观感。
+- **修复 (`native_monitor_surface.cpp`, `tests/host_tests.cpp`)**：
+  - 接入 `IDWriteFactory6` / `IDWriteTextFormat3` 优先使用 `Segoe UI Variable Text` 并显式传递可变字体轴 `wght`（如应用名 `500.0`、标题 `600.0`）与光学字号 `opsz`（保留 `Microsoft YaHei UI` CJK 回退及旧版系统 `Segoe UI` / `Microsoft YaHei UI` 回退）；
+  - 新增按显示器刷新的 `CreateMonitorRenderingParams` 缓存；当监控面板处于稳定不透明且未缩放态（`opacity >= 0.995`、`scale ≈ 1.0`）且系统启用 ClearType 时，为面板绘制阶段启用 `D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE`、`SetTextRenderingParams` 与 `D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE`，在缩放/淡入淡出过渡帧仍保持 `GRAYSCALE` 避免透明通道边缘伪影；
+  - 扩展 `tests/host_tests.cpp` 中 `TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost`，覆盖中英文混合应用名在稳定 ClearType 面板（深色中文、浅色英文）下的无头离屏渲染。

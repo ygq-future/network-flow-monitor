@@ -3529,13 +3529,45 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
 
         NativeMonitorSurface surface;
         context.Check(surface.attach(win.hwnd()), "NativeMonitorSurface attaches Direct2D/DWrite");
+        nfm::config::AppConfig render_cfg{};
+        surface.set_config(render_cfg, SurfacePresentationOptions{
+                                           .dark_mode = true,
+                                           .chinese_locale = true,
+                                           .reduced_motion = true,
+                                       });
+        surface.on_collector_status(
+            nfm::host::bridge::CollectorStatusDto{.etw_session_active = true, .state = "Running"});
+        surface.on_ranking_snapshot(nfm::host::bridge::RankingSnapshotDto{
+            .seq = 1,
+            .status = "Ready",
+            .total_download_bytes_per_sec = 2'048'000,
+            .total_upload_bytes_per_sec = 256'000,
+            .applications =
+                {
+                    nfm::host::bridge::RankingAppDto{
+                        .id = "chrome",
+                        .display_name = "Google Chrome 浏览器",
+                        .download_bytes_per_sec = 2'048'000,
+                        .upload_bytes_per_sec = 256'000,
+                    },
+                },
+        });
         surface.set_surface_state(SurfaceVisibilityState{
             .presentation = PresentationState::PanelVisible,
             .pinned = false,
             .dock_side = nfm::config::DockSide::Right,
         });
-        context.Check(surface.render_if_needed(true),
-                      "NativeMonitorSurface paints via Direct2D + UpdateLayeredWindow");
+        context.Check(
+            surface.render_if_needed(true),
+            "NativeMonitorSurface paints settled ClearType panel via UpdateLayeredWindow");
+        surface.set_config(render_cfg, SurfacePresentationOptions{
+                                           .dark_mode = false,
+                                           .chinese_locale = false,
+                                           .reduced_motion = true,
+                                       });
+        context.Check(
+            surface.render_if_needed(true),
+            "NativeMonitorSurface paints light-mode English panel via UpdateLayeredWindow");
         surface.detach();
         win.close();
     }

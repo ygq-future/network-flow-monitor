@@ -845,38 +845,7 @@ void CollectorCompanion::stop() {
         CloseHandle(static_cast<HANDLE>(stop_h));
     }
 
-    const auto now_ms = static_cast<std::uint64_t>(GetTickCount64());
-    if (tick_cb) {
-        tick_cb(bridge::TrafficTickDto{
-            .seq = 0U,
-            .monotonic_ms = now_ms,
-            .download_bytes_per_sec = 0U,
-            .upload_bytes_per_sec = 0U,
-        });
-    }
-    if (ranking_cb) {
-        ranking_cb(bridge::RankingSnapshotDto{
-            .seq = 0U,
-            .monotonic_ms = now_ms,
-            .status = "Ready",
-            .total_download_bytes_per_sec = 0U,
-            .total_upload_bytes_per_sec = 0U,
-            .applications = {},
-        });
-    }
-    if (status_cb) {
-        status_cb(bridge::CollectorStatusDto{
-            .monotonic_ms = now_ms,
-            .etw_session_active = false,
-            .dropped_packets = 0U,
-            .active_pids = 0U,
-            .state = "Stopped",
-            .process_id = status_snapshot.process_id,
-            .instance_id = status_snapshot.instance_id,
-            .is_elevated = false,
-            .last_error = status_snapshot.error_message,
-        });
-    }
+    emit_inactive_notifications(tick_cb, ranking_cb, status_cb, status_snapshot);
 }
 
 bool CollectorCompanion::restart() {
@@ -892,6 +861,83 @@ CollectorInfo CollectorCompanion::get_info() const {
 bool CollectorCompanion::is_running() const noexcept {
     const std::scoped_lock lock(mutex_);
     return info_.state == CollectorState::Running;
+}
+void CollectorCompanion::emit_inactive_notifications(
+    const TrafficTickCallback& tick_cb, const RankingSnapshotCallback& ranking_cb,
+    const CollectorStatusCallback& status_cb, const CollectorInfo& status_snapshot) noexcept {
+    try {
+        const auto now_ms = static_cast<std::uint64_t>(GetTickCount64());
+        if (tick_cb) {
+            tick_cb(bridge::TrafficTickDto{
+                .seq = 0U,
+                .monotonic_ms = now_ms,
+                .download_bytes_per_sec = 0U,
+                .upload_bytes_per_sec = 0U,
+            });
+        }
+        if (ranking_cb) {
+            ranking_cb(bridge::RankingSnapshotDto{
+                .seq = 0U,
+                .monotonic_ms = now_ms,
+                .status = "Ready",
+                .total_download_bytes_per_sec = 0U,
+                .total_upload_bytes_per_sec = 0U,
+                .applications = {},
+            });
+        }
+        if (status_cb) {
+            status_cb(bridge::CollectorStatusDto{
+                .monotonic_ms = now_ms,
+                .etw_session_active = false,
+                .dropped_packets = 0U,
+                .active_pids = 0U,
+                .state = std::string{to_string(status_snapshot.state)},
+                .process_id = status_snapshot.process_id,
+                .instance_id = status_snapshot.instance_id,
+                .is_elevated = false,
+                .last_error = status_snapshot.error_message,
+            });
+        }
+    } catch (...) {
+    }
+}
+
+bool CollectorCompanion::poll_process_exit() noexcept {
+    try {
+        std::string diag_msg;
+        TrafficTickCallback tick_cb;
+        RankingSnapshotCallback ranking_cb;
+        CollectorStatusCallback status_cb;
+        CollectorInfo status_snapshot;
+        {
+            const std::scoped_lock lock(mutex_);
+            if (collector_process_handle_ == nullptr || info_.state == CollectorState::Failed ||
+                info_.state == CollectorState::Stopped) {
+                return false;
+            }
+            DWORD exit_code = STILL_ACTIVE;
+            if (GetExitCodeProcess(static_cast<HANDLE>(collector_process_handle_), &exit_code) ==
+                    FALSE ||
+                exit_code == STILL_ACTIVE) {
+                return false;
+            }
+            info_.state = CollectorState::Failed;
+            info_.error_message =
+                "Collector process exited (exit_code=" + std::to_string(exit_code) + ")";
+            diag_msg =
+                "Collector companion process exited (pid=" + std::to_string(info_.process_id) +
+                ", exit_code=" + std::to_string(exit_code) + ")";
+            tick_cb = traffic_tick_cb_;
+            ranking_cb = ranking_snapshot_cb_;
+            status_cb = collector_status_cb_;
+            status_snapshot = info_;
+        }
+        emit_diagnostic(true, diag_msg);
+        emit_inactive_notifications(tick_cb, ranking_cb, status_cb, status_snapshot);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 void CollectorCompanion::StateChanged(ipc::IpcClientState state) noexcept {
@@ -969,38 +1015,7 @@ void CollectorCompanion::StateChanged(ipc::IpcClientState state) noexcept {
             emit_diagnostic(diag_error, diag_msg);
         }
         if (notify_inactive) {
-            const auto now_ms = static_cast<std::uint64_t>(GetTickCount64());
-            if (tick_cb) {
-                tick_cb(bridge::TrafficTickDto{
-                    .seq = 0U,
-                    .monotonic_ms = now_ms,
-                    .download_bytes_per_sec = 0U,
-                    .upload_bytes_per_sec = 0U,
-                });
-            }
-            if (ranking_cb) {
-                ranking_cb(bridge::RankingSnapshotDto{
-                    .seq = 0U,
-                    .monotonic_ms = now_ms,
-                    .status = "Ready",
-                    .total_download_bytes_per_sec = 0U,
-                    .total_upload_bytes_per_sec = 0U,
-                    .applications = {},
-                });
-            }
-            if (status_cb) {
-                status_cb(bridge::CollectorStatusDto{
-                    .monotonic_ms = now_ms,
-                    .etw_session_active = false,
-                    .dropped_packets = 0U,
-                    .active_pids = 0U,
-                    .state = std::string{to_string(status_snapshot.state)},
-                    .process_id = status_snapshot.process_id,
-                    .instance_id = status_snapshot.instance_id,
-                    .is_elevated = false,
-                    .last_error = status_snapshot.error_message,
-                });
-            }
+            emit_inactive_notifications(tick_cb, ranking_cb, status_cb, status_snapshot);
         }
     } catch (...) {
     }

@@ -142,6 +142,8 @@ struct CollectorStatusDto {
     bool operator==(const CollectorStatusDto&) const = default;
 };
 
+[[nodiscard]] bool is_collector_status_connected(const CollectorStatusDto& status) noexcept;
+
 struct SessionResetDto {
     std::string collector_instance_id;
     std::uint32_t collector_pid{};

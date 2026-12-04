@@ -489,6 +489,23 @@ void CheckNativeSerializers(TestContext& context) {
                   "contains downloadProgressPercent");
 }
 
+void CheckCollectorStatusConnectionPredicate(TestContext& context) {
+    using namespace nfm::host::bridge;
+
+    context.Check(is_collector_status_connected(
+                      CollectorStatusDto{.etw_session_active = true, .state = "Running"}),
+                  "Running collector with active ETW is connected");
+    context.Check(!is_collector_status_connected(
+                      CollectorStatusDto{.etw_session_active = false, .state = "Running"}),
+                  "Running collector with inactive ETW is disconnected");
+    context.Check(!is_collector_status_connected(
+                      CollectorStatusDto{.etw_session_active = true, .state = "Failed"}),
+                  "Failed collector is disconnected even if etw_session_active is true");
+    context.Check(!is_collector_status_connected(
+                      CollectorStatusDto{.etw_session_active = true, .state = "Stopped"}),
+                  "Stopped collector is disconnected");
+}
+
 } // namespace
 
 int Run() {
@@ -497,6 +514,7 @@ int Run() {
     CheckDispatchCommands(context);
     CheckBridgeRejections(context);
     CheckNativeSerializers(context);
+    CheckCollectorStatusConnectionPredicate(context);
     return context.failures();
 }
 } // namespace host_bridge_suite
@@ -3115,6 +3133,84 @@ void TestRecoversAfterTaskbarWindowDestroyed(TestContext& ctx) {
     }
 }
 
+void TestCollectorDisconnectedShowsWarningNa(TestContext& ctx) {
+    using nfm::config::DisplayConfig;
+    using nfm::config::LanguageMode;
+    using nfm::config::ThemeMode;
+    using nfm::host::platform::SystemTelemetrySnapshot;
+    using nfm::host::platform::TaskbarRatePair;
+    using nfm::host::platform::TaskbarSpeedWindow;
+
+    DisplayConfig display{};
+    display.show_taskbar_monitor = true;
+    display.show_taskbar_cpu_usage = true;
+    display.show_taskbar_speed = true;
+
+    const SystemTelemetrySnapshot telemetry{.cpu_usage_percent = 22.0};
+    const TaskbarRatePair rates{.download_bytes_per_sec = 4096U, .upload_bytes_per_sec = 1024U};
+
+    const auto cols_disconnected =
+        TaskbarSpeedWindow::build_display_columns(display, rates, telemetry, false);
+    ctx.Check(cols_disconnected.size() == 2U,
+              "disconnected display keeps hardware + speed columns");
+    if (cols_disconnected.size() == 2U) {
+        ctx.Check(!cols_disconnected[0].top.warning && !cols_disconnected[0].is_rate,
+                  "hardware metrics stay normal when collector is disconnected");
+        const auto& speed_col = cols_disconnected[1];
+        ctx.Check(speed_col.is_rate &&
+                      speed_col.width_dip == TaskbarSpeedWindow::kDefaultOverlayWidthDip,
+                  "disconnected speed column preserves rate layout and width");
+        ctx.Check(speed_col.top.label == L"\u2191:" && speed_col.top.value == L"N/A" &&
+                      speed_col.top.unit.empty() && speed_col.top.warning,
+                  "disconnected upload cell displays warning N/A without speed unit");
+        ctx.Check(speed_col.bottom.label == L"\u2193:" && speed_col.bottom.value == L"N/A" &&
+                      speed_col.bottom.unit.empty() && speed_col.bottom.warning,
+                  "disconnected download cell displays warning N/A without speed unit");
+    }
+
+    const auto tip_disconnected =
+        TaskbarSpeedWindow::build_tooltip_rows(display, rates, telemetry, true, false);
+    ctx.Check(tip_disconnected.size() == 3U, "tooltip keeps CPU + upload + download rows");
+    if (tip_disconnected.size() == 3U) {
+        ctx.Check(!tip_disconnected[0].warning, "hardware tooltip row stays non-warning");
+        ctx.Check(tip_disconnected[1].value == L"N/A" && tip_disconnected[1].warning &&
+                      tip_disconnected[2].value == L"N/A" && tip_disconnected[2].warning,
+                  "disconnected speed tooltip rows show warning N/A");
+    }
+
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    EnsureTaskbarTestClassesRegistered(hinst);
+    HWND fake_taskbar =
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"NFM_TestShellTrayWnd", L"",
+                        WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 400, 1920, 40, nullptr,
+                        nullptr, hinst, nullptr);
+    ctx.Check(fake_taskbar != nullptr, "synthetic taskbar for warning N/A paint test created");
+    if (fake_taskbar != nullptr) {
+        HWND notify_hwnd = CreateWindowExW(0, L"TrayNotifyWnd", L"", WS_CHILD | WS_VISIBLE, 1700, 0,
+                                           220, 40, fake_taskbar, nullptr, hinst, nullptr);
+        TaskbarSpeedWindow speed_wnd;
+        ctx.Check(speed_wnd.create(nullptr, nullptr),
+                  "TaskbarSpeedWindow creates for warning N/A test");
+        speed_wnd.set_target_taskbar_for_testing(fake_taskbar);
+        speed_wnd.update_config(display, ThemeMode::Dark, LanguageMode::SimplifiedChinese);
+        speed_wnd.set_collector_connected(false);
+        ctx.Check(!speed_wnd.is_collector_connected(),
+                  "TaskbarSpeedWindow tracks disconnected collector state");
+        UpdateWindow(speed_wnd.hwnd());
+        speed_wnd.update_config(display, ThemeMode::Light, LanguageMode::English);
+        UpdateWindow(speed_wnd.hwnd());
+        speed_wnd.set_collector_connected(true);
+        ctx.Check(speed_wnd.is_collector_connected(),
+                  "TaskbarSpeedWindow restores connected state on recovery");
+        UpdateWindow(speed_wnd.hwnd());
+        speed_wnd.close();
+        if (notify_hwnd != nullptr) {
+            DestroyWindow(notify_hwnd);
+        }
+        DestroyWindow(fake_taskbar);
+    }
+}
+
 } // namespace
 
 int Run() {
@@ -3128,6 +3224,7 @@ int Run() {
     TestContextMenuClickPairing(ctx);
     TestOverlayPressDismissesOpenMenu(ctx);
     TestRecoversAfterTaskbarWindowDestroyed(ctx);
+    TestCollectorDisconnectedShowsWarningNa(ctx);
     return ctx.failures();
 }
 } // namespace taskbar_speed_window_suite
@@ -3568,6 +3665,20 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
         context.Check(
             surface.render_if_needed(true),
             "NativeMonitorSurface paints light-mode English panel via UpdateLayeredWindow");
+        surface.on_collector_status(
+            nfm::host::bridge::CollectorStatusDto{.etw_session_active = false, .state = "Failed"});
+        surface.set_surface_state(SurfaceVisibilityState{
+            .presentation = PresentationState::CapsuleVisible,
+            .pinned = false,
+            .dock_side = nfm::config::DockSide::Right,
+        });
+        context.Check(!surface.model()
+                           .build_frame(DipSize{.width = 340.0F, .height = 64.0F})
+                           .capsule.connected,
+                      "failed collector marks capsule disconnected for abnormal warning fill");
+        context.Check(
+            surface.render_if_needed(true),
+            "NativeMonitorSurface paints disconnected warning capsule via UpdateLayeredWindow");
         surface.detach();
         win.close();
     }

@@ -185,6 +185,7 @@ class ProductHost : public platform::IWindowEventListener,
     void sync_settings_loading_options() noexcept;
     void apply_taskbar_monitor_config();
     void broadcast_to_all_bridges(const std::function<void(bridge::INativeBridge&)>& fn);
+    [[nodiscard]] bool is_collector_connected() const noexcept;
     [[nodiscard]] bool resolve_dark_mode() const noexcept;
     [[nodiscard]] std::optional<surface::ClientPointPx> screen_to_client_px(
         surface::ScreenPoint point) const noexcept;

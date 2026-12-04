@@ -82,6 +82,7 @@ class CollectorCompanion : public ipc::IpcClientObserver {
 
     [[nodiscard]] CollectorInfo get_info() const;
     [[nodiscard]] bool is_running() const noexcept;
+    [[nodiscard]] bool poll_process_exit() noexcept;
 
     // ipc::IpcClientObserver overrides
     void StateChanged(ipc::IpcClientState state) noexcept override;
@@ -119,6 +120,10 @@ class CollectorCompanion : public ipc::IpcClientObserver {
     std::uint64_t excluded_upload_bytes_per_sec_{0U};
     std::vector<bridge::ConnectedAppDto> observed_connected_apps_;
     void emit_diagnostic(bool is_error, std::string_view message) noexcept;
+    static void emit_inactive_notifications(const TrafficTickCallback& tick_cb,
+                                            const RankingSnapshotCallback& ranking_cb,
+                                            const CollectorStatusCallback& status_cb,
+                                            const CollectorInfo& status_snapshot) noexcept;
 };
 
 } // namespace nfm::host::lifecycle

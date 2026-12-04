@@ -190,6 +190,10 @@ constexpr std::uint64_t kSuppressedClickWindowMs = 500;
            kDiffThreshold;
 }
 
+[[nodiscard]] constexpr COLORREF warning_text_color_for(bool light_background) noexcept {
+    return light_background ? RGB(161, 98, 7) : RGB(250, 204, 21);
+}
+
 } // namespace
 
 TaskbarSpeedWindow::TaskbarSpeedWindow() = default;
@@ -259,7 +263,7 @@ std::wstring TaskbarSpeedWindow::format_rate_line(std::wstring_view arrow_prefix
 
 std::vector<TaskbarColumnPair> TaskbarSpeedWindow::build_display_columns(
     const config::DisplayConfig& display_config, TaskbarRatePair rates,
-    const SystemTelemetrySnapshot& telemetry) {
+    const SystemTelemetrySnapshot& telemetry, bool collector_connected) {
     struct HardwareItem {
         TaskbarMetricCell cell;
         int min_width_dip;
@@ -371,27 +375,51 @@ std::vector<TaskbarColumnPair> TaskbarSpeedWindow::build_display_columns(
     // Upload and download speeds never substitute into hardware slots and always appear as an
     // inseparable vertical pair in the rightmost column.
     if (display_config.show_taskbar_speed) {
-        const TaskbarFormattedRate up_parts =
-            format_rate_parts(rates.upload_bytes_per_sec, display_config.speed_unit);
-        const TaskbarFormattedRate down_parts =
-            format_rate_parts(rates.download_bytes_per_sec, display_config.speed_unit);
-        columns.push_back(TaskbarColumnPair{
-            .top =
-                TaskbarMetricCell{
-                    .label = L"\u2191:",
-                    .value = up_parts.value,
-                    .unit = up_parts.unit,
-                    .empty = false,
-                },
-            .bottom =
-                TaskbarMetricCell{
-                    .label = L"\u2193:",
-                    .value = down_parts.value,
-                    .unit = down_parts.unit,
-                    .empty = false,
-                },
-            .width_dip = kDefaultOverlayWidthDip,
-        });
+        if (collector_connected) {
+            const TaskbarFormattedRate up_parts =
+                format_rate_parts(rates.upload_bytes_per_sec, display_config.speed_unit);
+            const TaskbarFormattedRate down_parts =
+                format_rate_parts(rates.download_bytes_per_sec, display_config.speed_unit);
+            columns.push_back(TaskbarColumnPair{
+                .top =
+                    TaskbarMetricCell{
+                        .label = L"\u2191:",
+                        .value = up_parts.value,
+                        .unit = up_parts.unit,
+                        .empty = false,
+                    },
+                .bottom =
+                    TaskbarMetricCell{
+                        .label = L"\u2193:",
+                        .value = down_parts.value,
+                        .unit = down_parts.unit,
+                        .empty = false,
+                    },
+                .width_dip = kDefaultOverlayWidthDip,
+                .is_rate = true,
+            });
+        } else {
+            columns.push_back(TaskbarColumnPair{
+                .top =
+                    TaskbarMetricCell{
+                        .label = L"\u2191:",
+                        .value = L"N/A",
+                        .unit = {},
+                        .empty = false,
+                        .warning = true,
+                    },
+                .bottom =
+                    TaskbarMetricCell{
+                        .label = L"\u2193:",
+                        .value = L"N/A",
+                        .unit = {},
+                        .empty = false,
+                        .warning = true,
+                    },
+                .width_dip = kDefaultOverlayWidthDip,
+                .is_rate = true,
+            });
+        }
     }
 
     return columns;
@@ -399,7 +427,7 @@ std::vector<TaskbarColumnPair> TaskbarSpeedWindow::build_display_columns(
 
 std::vector<TaskbarTooltipRow> TaskbarSpeedWindow::build_tooltip_rows(
     const config::DisplayConfig& display_config, TaskbarRatePair rates,
-    const SystemTelemetrySnapshot& telemetry, bool is_chinese) {
+    const SystemTelemetrySnapshot& telemetry, bool is_chinese, bool collector_connected) {
     std::vector<TaskbarTooltipRow> rows;
     rows.reserve(8U);
 
@@ -447,18 +475,31 @@ std::vector<TaskbarTooltipRow> TaskbarSpeedWindow::build_tooltip_rows(
         });
     }
     if (display_config.show_taskbar_speed) {
-        const TaskbarFormattedRate up_parts =
-            format_rate_parts(rates.upload_bytes_per_sec, display_config.speed_unit);
-        const TaskbarFormattedRate down_parts =
-            format_rate_parts(rates.download_bytes_per_sec, display_config.speed_unit);
-        rows.push_back(TaskbarTooltipRow{
-            .label = is_chinese ? L"\u4E0A\u4F20\u7F51\u901F (\u2191)" : L"Upload (\u2191)",
-            .value = up_parts.value + L" " + up_parts.unit,
-        });
-        rows.push_back(TaskbarTooltipRow{
-            .label = is_chinese ? L"\u4E0B\u8F7D\u7F51\u901F (\u2193)" : L"Download (\u2193)",
-            .value = down_parts.value + L" " + down_parts.unit,
-        });
+        if (collector_connected) {
+            const TaskbarFormattedRate up_parts =
+                format_rate_parts(rates.upload_bytes_per_sec, display_config.speed_unit);
+            const TaskbarFormattedRate down_parts =
+                format_rate_parts(rates.download_bytes_per_sec, display_config.speed_unit);
+            rows.push_back(TaskbarTooltipRow{
+                .label = is_chinese ? L"\u4E0A\u4F20\u7F51\u901F (\u2191)" : L"Upload (\u2191)",
+                .value = up_parts.value + L" " + up_parts.unit,
+            });
+            rows.push_back(TaskbarTooltipRow{
+                .label = is_chinese ? L"\u4E0B\u8F7D\u7F51\u901F (\u2193)" : L"Download (\u2193)",
+                .value = down_parts.value + L" " + down_parts.unit,
+            });
+        } else {
+            rows.push_back(TaskbarTooltipRow{
+                .label = is_chinese ? L"\u4E0A\u4F20\u7F51\u901F (\u2191)" : L"Upload (\u2191)",
+                .value = L"N/A",
+                .warning = true,
+            });
+            rows.push_back(TaskbarTooltipRow{
+                .label = is_chinese ? L"\u4E0B\u8F7D\u7F51\u901F (\u2193)" : L"Download (\u2193)",
+                .value = L"N/A",
+                .warning = true,
+            });
+        }
     }
 
     return rows;
@@ -808,7 +849,7 @@ void TaskbarSpeedWindow::refresh_if_needed() {
             build_display_columns(display_config_,
                                   TaskbarRatePair{.download_bytes_per_sec = download_bytes_per_sec_,
                                                   .upload_bytes_per_sec = upload_bytes_per_sec_},
-                                  telemetry_);
+                                  telemetry_, collector_connected_);
         const bool dark_text = resolve_dark_text_mode();
         if (next_cols != last_rendered_columns_ || dark_text != last_rendered_dark_text_) {
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -834,6 +875,13 @@ void TaskbarSpeedWindow::update_rates(TaskbarRatePair rates) {
 
 void TaskbarSpeedWindow::update_telemetry(const SystemTelemetrySnapshot& telemetry) {
     telemetry_ = telemetry;
+    refresh_if_needed();
+}
+void TaskbarSpeedWindow::set_collector_connected(bool connected) {
+    if (collector_connected_ == connected) {
+        return;
+    }
+    collector_connected_ = connected;
     refresh_if_needed();
 }
 
@@ -886,7 +934,7 @@ void TaskbarSpeedWindow::show_or_update_tooltip() {
         rows = build_tooltip_rows(display_config_,
                                   TaskbarRatePair{.download_bytes_per_sec = download_bytes_per_sec_,
                                                   .upload_bytes_per_sec = upload_bytes_per_sec_},
-                                  telemetry_, resolve_chinese_locale());
+                                  telemetry_, resolve_chinese_locale(), collector_connected_);
     } catch (...) {
         return;
     }
@@ -1015,6 +1063,7 @@ void TaskbarSpeedWindow::paint_tooltip_window(HDC paint_dc) noexcept {
     const COLORREF border_color = light_mode ? RGB(224, 224, 224) : RGB(51, 51, 51);
     const COLORREF label_color = light_mode ? RGB(102, 102, 102) : RGB(166, 166, 166);
     const COLORREF value_color = light_mode ? RGB(0, 0, 0) : RGB(255, 255, 255);
+    const COLORREF warning_color = warning_text_color_for(light_mode);
     HBRUSH bg_brush = CreateSolidBrush(bg_color);
     FillRect(mem_dc, &client_rc, bg_brush);
     DeleteObject(bg_brush);
@@ -1047,7 +1096,7 @@ void TaskbarSpeedWindow::paint_tooltip_window(HDC paint_dc) noexcept {
         SetTextColor(mem_dc, label_color);
         DrawTextW(mem_dc, row.label.c_str(), static_cast<int>(row.label.size()), &rc_row,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SetTextColor(mem_dc, value_color);
+        SetTextColor(mem_dc, row.warning ? warning_color : value_color);
         DrawTextW(mem_dc, row.value.c_str(), static_cast<int>(row.value.size()), &rc_row,
                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
@@ -1185,7 +1234,7 @@ void TaskbarSpeedWindow::sync_with_taskbar() {
             build_display_columns(display_config_,
                                   TaskbarRatePair{.download_bytes_per_sec = download_bytes_per_sec_,
                                                   .upload_bytes_per_sec = upload_bytes_per_sec_},
-                                  telemetry_);
+                                  telemetry_, collector_connected_);
         required_width_dip = compute_required_width_dip(cols);
     } catch (...) {
     }
@@ -1269,7 +1318,7 @@ void TaskbarSpeedWindow::paint_window(HDC paint_dc) noexcept {
             build_display_columns(display_config_,
                                   TaskbarRatePair{.download_bytes_per_sec = download_bytes_per_sec_,
                                                   .upload_bytes_per_sec = upload_bytes_per_sec_},
-                                  telemetry_);
+                                  telemetry_, collector_connected_);
         last_rendered_columns_ = columns;
     } catch (...) {
         return;
@@ -1316,9 +1365,10 @@ void TaskbarSpeedWindow::paint_window(HDC paint_dc) noexcept {
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
                     DEFAULT_PITCH | FF_SWISS, L"\u5FAE\u8F6F\u96C5\u9ED1");
     HGDIOBJ old_font = (font != nullptr) ? SelectObject(mem_dc, font) : nullptr;
-
     SetBkMode(mem_dc, TRANSPARENT);
-    SetTextColor(mem_dc, dark_text ? RGB(0, 0, 0) : RGB(255, 255, 255));
+    const COLORREF normal_text_color = dark_text ? RGB(0, 0, 0) : RGB(255, 255, 255);
+    const COLORREF warning_text_color = warning_text_color_for(dark_text);
+    SetTextColor(mem_dc, normal_text_color);
 
     const int half_h = height / 2;
     const int pad_x = (2 * dpi_int) / 96;
@@ -1386,6 +1436,7 @@ void TaskbarSpeedWindow::paint_window(HDC paint_dc) noexcept {
         if (cell.empty) {
             return;
         }
+        SetTextColor(mem_dc, cell.warning ? warning_text_color : normal_text_color);
         RECT rc_label{
             .left = row_bounds.left,
             .top = row_bounds.top,
@@ -1405,6 +1456,17 @@ void TaskbarSpeedWindow::paint_window(HDC paint_dc) noexcept {
         const int slot_val_w = is_rate_col ? max_rate_val_w : max_hw_val_w;
         const int unit_gap_px = is_rate_col ? rate_unit_gap_px : hw_unit_gap_px;
         const int val_left = static_cast<int>(rc_label.right) + colon_gap_px;
+        if (is_rate_col && cell.unit.empty()) {
+            RECT rc_status{
+                .left = val_left,
+                .top = row_bounds.top,
+                .right = row_bounds.right,
+                .bottom = row_bounds.bottom,
+            };
+            DrawTextW(mem_dc, cell.value.c_str(), static_cast<int>(cell.value.size()), &rc_status,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            return;
+        }
         const int val_right = std::min(static_cast<int>(row_bounds.right), val_left + slot_val_w);
         RECT rc_val{
             .left = val_left,
@@ -1460,7 +1522,7 @@ void TaskbarSpeedWindow::paint_window(HDC paint_dc) noexcept {
         const int col_w_px = (col.width_dip * dpi_int) / 96;
         const int col_right =
             (idx + 1U == columns.size()) ? width : std::min(width, cursor_x + col_w_px);
-        const bool is_rate_col = (col.top.unit.size() > 2U || col.bottom.unit.size() > 2U);
+        const bool is_rate_col = col.is_rate;
 
         const int rate_label_w =
             std::max(measure_label_w(col.top.label), measure_label_w(col.bottom.label));

@@ -812,3 +812,17 @@ Product Host and frontend implementation remain Ticket 01 work.
   - 接入 `IDWriteFactory6` / `IDWriteTextFormat3` 优先使用 `Segoe UI Variable Text` 并显式传递可变字体轴 `wght`（如应用名 `500.0`、标题 `600.0`）与光学字号 `opsz`（保留 `Microsoft YaHei UI` CJK 回退及旧版系统 `Segoe UI` / `Microsoft YaHei UI` 回退）；
   - 新增按显示器刷新的 `CreateMonitorRenderingParams` 缓存；当监控面板处于稳定不透明且未缩放态（`opacity >= 0.995`、`scale ≈ 1.0`）且系统启用 ClearType 时，为面板绘制阶段启用 `D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE`、`SetTextRenderingParams` 与 `D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE`，在缩放/淡入淡出过渡帧仍保持 `GRAYSCALE` 避免透明通道边缘伪影；
   - 扩展 `tests/host_tests.cpp` 中 `TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost`，覆盖中英文混合应用名在稳定 ClearType 面板（深色中文、浅色英文）下的无头离屏渲染。
+
+## 第六十一轮 采集器退出异常状态提示（胶囊异常色 + 任务栏黄色 N/A 警告） — complete
+
+- **问题根因 (`native_monitor_surface.cpp`, `taskbar_speed_window.cpp`, `product_host.cpp`, `collector_companion.cpp`)**：
+  - `NativeMonitorSurface::Impl::draw_capsule` 未读取 `CapsuleFrame::connected`，采集器退出或断连后胶囊仅清空速率液位，视觉上与「无网络流量的空闲状态」完全一致；
+  - `ProductHost` 的 `CollectorStatus` 回调未同步通知 `TaskbarSpeedWindow`，采集器退出时 `CollectorCompanion` 发布的归零速率使任务栏网速监控继续以正常前景色显示 `0.0 KB/s`；
+  - 若采集器在 `IpcClient` 重连退避睡眠期间退出，需等待退避周期结束才会被状态回调察觉。
+- **修复 (`bridge_types.*`, `collector_companion.*`, `monitor_surface_model.cpp`, `native_monitor_surface.cpp`, `taskbar_speed_window.*`, `product_host.*`)**：
+  - 在 `bridge::is_collector_status_connected` 抽取单一权威采集器连接判定规则，供 `MonitorSurfaceModel` 与 `ProductHost` 共用；
+  - `CollectorCompanion` 抽取 `emit_inactive_notifications` 并新增 `poll_process_exit()`，由 `ProductHost::evaluate_data_liveness()` 每秒轮询子进程退出状态，与 `IpcClient` 断管回调共同确保采集器退出后快速进入异常状态；
+  - `NativeMonitorSurface::Impl::draw_capsule` 在 `!cap.connected` 时以琥珀警告色渲染胶囊主体及边框并跳过流量渐变绘制；
+  - `TaskbarSpeedWindow` 新增 `set_collector_connected(bool)` 与单元/提示框 `warning` 标记，断连时将任务栏网速栏与悬浮提示框中的上传/下载速率以高对比度黄色/琥珀警告色渲染为 `N/A`（保持 74 DIP 栏宽与硬件指标正常样式，恢复连接后自动复原）。
+- **测试 (`tests/host_tests.cpp`)**：
+  - 新增 `CheckCollectorStatusConnectionPredicate`、`TestCollectorDisconnectedShowsWarningNa` 及 `NativeMonitorSurface` 断连胶囊渲染断言，覆盖 `build_display_columns`、`build_tooltip_rows`、浅/深色任务栏与悬浮提示绘制、连接恢复以及无头 Direct2D 异常胶囊渲染。

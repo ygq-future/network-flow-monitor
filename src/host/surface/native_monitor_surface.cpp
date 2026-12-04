@@ -66,6 +66,8 @@ struct ThemePalette {
     D2D1_COLOR_F fallback_badge_text;
     D2D1_COLOR_F capsule_bg;
     D2D1_COLOR_F capsule_border;
+    D2D1_COLOR_F capsule_warning_bg;
+    D2D1_COLOR_F capsule_warning_border;
 };
 
 [[nodiscard]] ThemePalette palette_for(bool dark_mode) noexcept {
@@ -90,6 +92,8 @@ struct ThemePalette {
             .fallback_badge_text = D2D1::ColorF(0xE4E4E7, 1.0F),
             .capsule_bg = D2D1::ColorF(0x09090B, 1.0F),
             .capsule_border = D2D1::ColorF(1.0F, 1.0F, 1.0F, 0.18F),
+            .capsule_warning_bg = D2D1::ColorF(0xF59E0B, 1.0F),
+            .capsule_warning_border = D2D1::ColorF(0xFDE68A, 0.55F),
         };
     }
     return ThemePalette{
@@ -112,6 +116,8 @@ struct ThemePalette {
         .fallback_badge_text = D2D1::ColorF(0x3F3F46, 1.0F),
         .capsule_bg = D2D1::ColorF(0xFFFFFF, 1.0F),
         .capsule_border = D2D1::ColorF(0.0F, 0.0F, 0.0F, 0.16F),
+        .capsule_warning_bg = D2D1::ColorF(0xF59E0B, 1.0F),
+        .capsule_warning_border = D2D1::ColorF(0xB45309, 0.55F),
     };
 }
 
@@ -601,75 +607,80 @@ struct NativeMonitorSurface::Impl {
         }
 
         const D2D1_ROUNDED_RECT outer = to_rounded_rect(cap.visual_rect, cap.rounding_dip);
-        solid_brush_->SetColor(palette.capsule_bg);
+        solid_brush_->SetColor(cap.connected ? palette.capsule_bg : palette.capsule_warning_bg);
         render_target_->FillRoundedRectangle(outer, solid_brush_.Get());
 
-        ComPtr<ID2D1RoundedRectangleGeometry> clip_geom;
-        ComPtr<ID2D1Layer> clip_layer;
-        bool pushed_clip = false;
-        if (d2d_factory_.Get() != nullptr &&
-            SUCCEEDED(d2d_factory_->CreateRoundedRectangleGeometry(outer, &clip_geom)) &&
-            SUCCEEDED(render_target_->CreateLayer(&clip_layer)) && clip_layer.Get() != nullptr) {
-            render_target_->PushLayer(
-                D2D1::LayerParameters(to_d2d_rect(cap.visual_rect), clip_geom.Get()),
-                clip_layer.Get());
-            pushed_clip = true;
-        }
-
-        const float down_h =
-            std::clamp(cap.download_fill_percent, 0.0F, 50.0F) * 0.01F * cap.visual_rect.height;
-        if (down_h > 0.25F) {
-            const DipRect down_rect{
-                .left = cap.visual_rect.left,
-                .top = cap.visual_rect.top,
-                .width = cap.visual_rect.width,
-                .height = down_h,
-            };
-            const std::array<D2D1_GRADIENT_STOP, 2> stops = {
-                D2D1::GradientStop(0.0F, to_d2d_color(cap.download_light_color)),
-                D2D1::GradientStop(1.0F, to_d2d_color(cap.download_color)),
-            };
-            ComPtr<ID2D1GradientStopCollection> coll;
-            ComPtr<ID2D1LinearGradientBrush> grad;
-            if (SUCCEEDED(render_target_->CreateGradientStopCollection(stops.data(), 2U, &coll)) &&
-                SUCCEEDED(render_target_->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(down_rect.left, down_rect.top),
-                        D2D1::Point2F(down_rect.left, down_rect.bottom())),
-                    coll.Get(), &grad))) {
-                render_target_->FillRoundedRectangle(to_rounded_rect(down_rect, cap.rounding_dip),
-                                                     grad.Get());
+        if (cap.connected) {
+            ComPtr<ID2D1RoundedRectangleGeometry> clip_geom;
+            ComPtr<ID2D1Layer> clip_layer;
+            bool pushed_clip = false;
+            if (d2d_factory_.Get() != nullptr &&
+                SUCCEEDED(d2d_factory_->CreateRoundedRectangleGeometry(outer, &clip_geom)) &&
+                SUCCEEDED(render_target_->CreateLayer(&clip_layer)) &&
+                clip_layer.Get() != nullptr) {
+                render_target_->PushLayer(
+                    D2D1::LayerParameters(to_d2d_rect(cap.visual_rect), clip_geom.Get()),
+                    clip_layer.Get());
+                pushed_clip = true;
             }
-        }
 
-        const float up_h =
-            std::clamp(cap.upload_fill_percent, 0.0F, 50.0F) * 0.01F * cap.visual_rect.height;
-        if (up_h > 0.25F) {
-            const DipRect up_rect{
-                .left = cap.visual_rect.left,
-                .top = cap.visual_rect.bottom() - up_h,
-                .width = cap.visual_rect.width,
-                .height = up_h,
-            };
-            const std::array<D2D1_GRADIENT_STOP, 2> stops = {
-                D2D1::GradientStop(0.0F, to_d2d_color(cap.upload_light_color)),
-                D2D1::GradientStop(1.0F, to_d2d_color(cap.upload_color)),
-            };
-            ComPtr<ID2D1GradientStopCollection> coll;
-            ComPtr<ID2D1LinearGradientBrush> grad;
-            if (SUCCEEDED(render_target_->CreateGradientStopCollection(stops.data(), 2U, &coll)) &&
-                SUCCEEDED(render_target_->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(up_rect.left, up_rect.bottom()),
-                        D2D1::Point2F(up_rect.left, up_rect.top)),
-                    coll.Get(), &grad))) {
-                render_target_->FillRoundedRectangle(to_rounded_rect(up_rect, cap.rounding_dip),
-                                                     grad.Get());
+            const float down_h =
+                std::clamp(cap.download_fill_percent, 0.0F, 50.0F) * 0.01F * cap.visual_rect.height;
+            if (down_h > 0.25F) {
+                const DipRect down_rect{
+                    .left = cap.visual_rect.left,
+                    .top = cap.visual_rect.top,
+                    .width = cap.visual_rect.width,
+                    .height = down_h,
+                };
+                const std::array<D2D1_GRADIENT_STOP, 2> stops = {
+                    D2D1::GradientStop(0.0F, to_d2d_color(cap.download_light_color)),
+                    D2D1::GradientStop(1.0F, to_d2d_color(cap.download_color)),
+                };
+                ComPtr<ID2D1GradientStopCollection> coll;
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(
+                        render_target_->CreateGradientStopCollection(stops.data(), 2U, &coll)) &&
+                    SUCCEEDED(render_target_->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(
+                            D2D1::Point2F(down_rect.left, down_rect.top),
+                            D2D1::Point2F(down_rect.left, down_rect.bottom())),
+                        coll.Get(), &grad))) {
+                    render_target_->FillRoundedRectangle(
+                        to_rounded_rect(down_rect, cap.rounding_dip), grad.Get());
+                }
             }
-        }
 
-        if (pushed_clip) {
-            render_target_->PopLayer();
+            const float up_h =
+                std::clamp(cap.upload_fill_percent, 0.0F, 50.0F) * 0.01F * cap.visual_rect.height;
+            if (up_h > 0.25F) {
+                const DipRect up_rect{
+                    .left = cap.visual_rect.left,
+                    .top = cap.visual_rect.bottom() - up_h,
+                    .width = cap.visual_rect.width,
+                    .height = up_h,
+                };
+                const std::array<D2D1_GRADIENT_STOP, 2> stops = {
+                    D2D1::GradientStop(0.0F, to_d2d_color(cap.upload_light_color)),
+                    D2D1::GradientStop(1.0F, to_d2d_color(cap.upload_color)),
+                };
+                ComPtr<ID2D1GradientStopCollection> coll;
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(
+                        render_target_->CreateGradientStopCollection(stops.data(), 2U, &coll)) &&
+                    SUCCEEDED(render_target_->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(
+                            D2D1::Point2F(up_rect.left, up_rect.bottom()),
+                            D2D1::Point2F(up_rect.left, up_rect.top)),
+                        coll.Get(), &grad))) {
+                    render_target_->FillRoundedRectangle(to_rounded_rect(up_rect, cap.rounding_dip),
+                                                         grad.Get());
+                }
+            }
+
+            if (pushed_clip) {
+                render_target_->PopLayer();
+            }
         }
 
         if (cap.show_border) {
@@ -679,7 +690,8 @@ struct NativeMonitorSurface::Impl {
                 .width = std::max(0.0F, cap.visual_rect.width - 1.0F),
                 .height = std::max(0.0F, cap.visual_rect.height - 1.0F),
             };
-            solid_brush_->SetColor(palette.capsule_border);
+            solid_brush_->SetColor(cap.connected ? palette.capsule_border
+                                                 : palette.capsule_warning_border);
             render_target_->DrawRoundedRectangle(
                 to_rounded_rect(border_rect, std::max(0.0F, cap.rounding_dip - 0.5F)),
                 solid_brush_.Get(), 1.0F);

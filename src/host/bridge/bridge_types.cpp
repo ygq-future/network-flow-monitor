@@ -243,5 +243,8 @@ std::string_view to_error_code_string(BridgeErrorCode code) noexcept {
         return "NONE";
     }
 }
+bool is_collector_status_connected(const CollectorStatusDto& status) noexcept {
+    return status.etw_session_active && status.state != "Stopped" && status.state != "Failed";
+}
 
 } // namespace nfm::host::bridge

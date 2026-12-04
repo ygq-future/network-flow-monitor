@@ -356,6 +356,10 @@ bool ProductHost::initialize() {
                                 sync_native_surface_height();
                                 static_cast<void>(native_surface_->render_if_needed());
                             }
+                            if (taskbar_speed_window_) {
+                                taskbar_speed_window_->set_collector_connected(
+                                    bridge::is_collector_status_connected(*status_ptr));
+                            }
                             broadcast_to_all_bridges([&status_ptr](bridge::INativeBridge& b) {
                                 b.post_collector_status(*status_ptr);
                             });
@@ -1440,6 +1444,9 @@ void ProductHost::push_traffic_history_to_settings(bool force) {
 }
 
 void ProductHost::evaluate_data_liveness() {
+    if (collector_companion_ != nullptr && !is_shutting_down_) {
+        static_cast<void>(collector_companion_->poll_process_exit());
+    }
     const auto observation = lifecycle::DataLivenessObservation{
         .now = std::chrono::steady_clock::now(),
         .collector_streaming =
@@ -1798,11 +1805,17 @@ void ProductHost::apply_taskbar_monitor_config() {
     if (!taskbar_speed_window_) {
         return;
     }
+    taskbar_speed_window_->set_collector_connected(is_collector_connected());
     taskbar_speed_window_->update_config(current_config_.display, current_config_.appearance.theme,
                                          current_config_.appearance.language);
     if (config::IsTaskbarMonitorActive(current_config_.display) && telemetry_sampler_) {
         taskbar_speed_window_->update_telemetry(telemetry_sampler_->sample());
     }
+}
+
+bool ProductHost::is_collector_connected() const noexcept {
+    return latest_collector_status_.has_value() &&
+           bridge::is_collector_status_connected(*latest_collector_status_);
 }
 
 platform::ContextMenuOptions ProductHost::build_context_menu_options(

@@ -36,6 +36,7 @@ struct TaskbarMetricCell {
     std::wstring value;
     std::wstring unit;
     bool empty{true};
+    bool warning{false};
 
     bool operator==(const TaskbarMetricCell&) const = default;
 };
@@ -44,6 +45,7 @@ struct TaskbarColumnPair {
     TaskbarMetricCell top;
     TaskbarMetricCell bottom;
     int width_dip{74};
+    bool is_rate{false};
 
     bool operator==(const TaskbarColumnPair&) const = default;
 };
@@ -51,6 +53,7 @@ struct TaskbarColumnPair {
 struct TaskbarTooltipRow {
     std::wstring label;
     std::wstring value;
+    bool warning{false};
 
     bool operator==(const TaskbarTooltipRow&) const = default;
 };
@@ -108,6 +111,10 @@ class TaskbarSpeedWindow {
                        config::LanguageMode language_mode = config::LanguageMode::System);
     void update_rates(TaskbarRatePair rates);
     void update_telemetry(const SystemTelemetrySnapshot& telemetry);
+    void set_collector_connected(bool connected);
+    [[nodiscard]] bool is_collector_connected() const noexcept {
+        return collector_connected_;
+    }
     void sync_with_taskbar();
     void on_taskbar_created();
     void set_target_taskbar_for_testing(HWND taskbar_hwnd) noexcept;
@@ -133,10 +140,10 @@ class TaskbarSpeedWindow {
                                                        config::SpeedUnit unit_mode);
     [[nodiscard]] static std::vector<TaskbarColumnPair> build_display_columns(
         const config::DisplayConfig& display_config, TaskbarRatePair rates,
-        const SystemTelemetrySnapshot& telemetry);
+        const SystemTelemetrySnapshot& telemetry, bool collector_connected = true);
     [[nodiscard]] static std::vector<TaskbarTooltipRow> build_tooltip_rows(
         const config::DisplayConfig& display_config, TaskbarRatePair rates,
-        const SystemTelemetrySnapshot& telemetry, bool is_chinese);
+        const SystemTelemetrySnapshot& telemetry, bool is_chinese, bool collector_connected = true);
     [[nodiscard]] static int compute_required_width_dip(
         const std::vector<TaskbarColumnPair>& columns) noexcept;
     [[nodiscard]] static TaskbarOverlayPlacement compute_placement(
@@ -191,6 +198,7 @@ class TaskbarSpeedWindow {
     std::uint64_t download_bytes_per_sec_{0};
     std::uint64_t upload_bytes_per_sec_{0};
     SystemTelemetrySnapshot telemetry_{};
+    bool collector_connected_{true};
 
     RECT current_relative_bounds_{};
     std::uint32_t current_dpi_{96U};

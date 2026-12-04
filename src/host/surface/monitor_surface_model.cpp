@@ -571,8 +571,7 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
 }
 
 bool MonitorSurfaceModel::is_collector_connected() const noexcept {
-    return latest_status_.etw_session_active && latest_status_.state != "Stopped" &&
-           latest_status_.state != "Failed";
+    return bridge::is_collector_status_connected(latest_status_);
 }
 
 float MonitorSurfaceModel::compute_target_panel_height_dip() const noexcept {

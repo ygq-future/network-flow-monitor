@@ -134,6 +134,7 @@ target_link_libraries(
     PUBLIC
         nfm_ipc
         nfm_config
+        nfm_process
         nfm_webview2_sdk
     PRIVATE
         nfm_yyjson

@@ -31,6 +31,25 @@ bool StartsWithAsciiCaseInsensitive(std::string_view value, std::string_view pre
            EqualsAsciiCaseInsensitive(value.substr(0U, prefix.size()), prefix);
 }
 
+bool EndsWithAsciiCaseInsensitive(std::string_view value, std::string_view suffix) noexcept {
+    return value.size() >= suffix.size() &&
+           EqualsAsciiCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
+}
+
+std::size_t FindLastAsciiCaseInsensitive(std::string_view haystack,
+                                         std::string_view needle) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return std::string_view::npos;
+    }
+    for (std::size_t pos = haystack.size() - needle.size() + 1U; pos > 0U; --pos) {
+        const std::size_t candidate = pos - 1U;
+        if (EqualsAsciiCaseInsensitive(haystack.substr(candidate, needle.size()), needle)) {
+            return candidate;
+        }
+    }
+    return std::string_view::npos;
+}
+
 bool IsAsciiAlpha(char value) noexcept {
     const char lower = ToLowerAscii(value);
     return lower >= 'a' && lower <= 'z';
@@ -131,6 +150,62 @@ std::optional<std::string> NormalizeWindowsImagePath(std::string_view path) {
     return normalized;
 }
 
+std::string CanonicalizeExecutablePathOrName(std::string_view path_or_name) {
+    if (path_or_name.empty()) {
+        return {};
+    }
+    const std::size_t slash_pos = path_or_name.find_last_of("\\/");
+    const std::size_t name_start = slash_pos == std::string_view::npos ? 0U : slash_pos + 1U;
+    const std::string_view filename = path_or_name.substr(name_start);
+    if (!EndsWithAsciiCaseInsensitive(filename, ".bak")) {
+        return std::string{path_or_name};
+    }
+
+    const std::size_t exe_dot_pos = FindLastAsciiCaseInsensitive(filename, ".exe.");
+    if (exe_dot_pos == std::string_view::npos || exe_dot_pos == 0U) {
+        return std::string{path_or_name};
+    }
+
+    // Strip updater backup suffixes after ".exe" (e.g. "omp.exe.1795051255894.91312.0.bak" ->
+    // "omp.exe").
+    const std::size_t keep_length = name_start + exe_dot_pos + 4U;
+    return std::string{path_or_name.substr(0U, keep_length)};
+}
+
+std::string CanonicalizeExecutableWithHint(CanonicalExecutableRequest request) {
+    std::string canonical = CanonicalizeExecutablePathOrName(request.path_or_name);
+    if (canonical.empty() || request.executable_hint.empty()) {
+        return canonical;
+    }
+
+    const std::size_t slash_pos = canonical.find_last_of("\\/");
+    const std::size_t name_start = slash_pos == std::string::npos ? 0U : slash_pos + 1U;
+    const std::string_view filename = std::string_view{canonical}.substr(name_start);
+    if (!EndsWithAsciiCaseInsensitive(filename, ".bak")) {
+        return canonical;
+    }
+
+    const std::size_t hint_slash = request.executable_hint.find_last_of("\\/");
+    const std::string_view hint_name = hint_slash == std::string_view::npos
+                                           ? request.executable_hint
+                                           : request.executable_hint.substr(hint_slash + 1U);
+    if (!EndsWithAsciiCaseInsensitive(hint_name, ".exe") || hint_name.size() <= 4U) {
+        return canonical;
+    }
+
+    const std::string_view hint_stem = hint_name.substr(0U, hint_name.size() - 4U);
+    const std::string_view bak_without_ext = filename.substr(0U, filename.size() - 4U);
+    const bool matches_stem = EqualsAsciiCaseInsensitive(bak_without_ext, hint_stem) ||
+                              (bak_without_ext.size() > hint_stem.size() &&
+                               StartsWithAsciiCaseInsensitive(bak_without_ext, hint_stem) &&
+                               bak_without_ext[hint_stem.size()] == '.');
+    if (!matches_stem) {
+        return canonical;
+    }
+
+    return canonical.substr(0U, name_start) + std::string{hint_name};
+}
+
 IdentityResolutionResult ResolveApplicationIdentity(ProcessInstanceId instance,
                                                     const ProcessProbeData& data) {
     std::optional<std::string> normalized_path;
@@ -141,7 +216,11 @@ IdentityResolutionResult ResolveApplicationIdentity(ProcessInstanceId instance,
         }
     }
 
-    const auto display_name = DisplayName(data, normalized_path);
+    if (normalized_path.has_value()) {
+        normalized_path = CanonicalizeExecutableWithHint(
+            {.path_or_name = *normalized_path, .executable_hint = data.image_name_hint});
+    }
+    const auto display_name = CanonicalizeExecutablePathOrName(DisplayName(data, normalized_path));
     const auto icon_key = normalized_path.value_or(std::string{});
     if (data.application_user_model_id.has_value() && !data.application_user_model_id->empty()) {
         return {.identity = MakeIdentity("package-app:" + *data.application_user_model_id,

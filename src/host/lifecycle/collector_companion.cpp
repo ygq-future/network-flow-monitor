@@ -2,6 +2,7 @@
 
 #include "network_flow_monitor/host/platform/atomic_file.h"
 #include "network_flow_monitor/ipc/security_policy.h"
+#include "network_flow_monitor/process/identity_resolver.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -551,14 +552,18 @@ bool is_application_excluded(std::string_view app_id, std::string_view executabl
     if (excluded_programs.empty()) {
         return false;
     }
+    const std::string canonical_display = process::CanonicalizeExecutablePathOrName(display_name);
+    const std::string canonical_path = process::CanonicalizeExecutableWithHint(
+        {.path_or_name = executable_path, .executable_hint = canonical_display});
     const std::string norm_id = NormalizeRuleToken(app_id);
-    const std::string norm_path = NormalizeRuleToken(executable_path);
-    const std::string norm_display = NormalizeRuleToken(display_name);
-    const std::string exe_filename = NormalizeRuleToken(
-        extract_executable_filename(!executable_path.empty() ? executable_path : app_id));
+    const std::string norm_path = NormalizeRuleToken(canonical_path);
+    const std::string norm_display = NormalizeRuleToken(canonical_display);
+    const std::string exe_filename = NormalizeRuleToken(process::CanonicalizeExecutableWithHint(
+        {.path_or_name =
+             extract_executable_filename(!canonical_path.empty() ? canonical_path : app_id),
+         .executable_hint = canonical_display}));
     const std::string exe_stem = StripExeExtension(exe_filename);
     const std::string display_stem = StripExeExtension(norm_display);
-
     return std::ranges::any_of(excluded_programs, [&](const auto& raw_rule) {
         const std::string rule = NormalizeRuleToken(raw_rule);
         if (rule.empty()) {
@@ -1099,32 +1104,56 @@ void CollectorCompanion::inject_ranking_snapshot(const ipc::RankingSnapshotMessa
     dto.applications.reserve(snapshot.applications.size());
 
     for (const auto& app : snapshot.applications) {
+        const std::string canonical_display =
+            process::CanonicalizeExecutablePathOrName(app.display_name);
+        const std::string canonical_exe_path = process::CanonicalizeExecutableWithHint(
+            {.path_or_name = app.executable_path, .executable_hint = canonical_display});
+        std::string canonical_id = app.id;
+        if (canonical_id.starts_with("executable:")) {
+            constexpr std::size_t kExecutablePrefixLen = 11U;
+            canonical_id =
+                "executable:" +
+                process::CanonicalizeExecutableWithHint(
+                    {.path_or_name = std::string_view{app.id}.substr(kExecutablePrefixLen),
+                     .executable_hint = canonical_display});
+        }
+
         const std::string& path_source =
-            !app.executable_path.empty() ? app.executable_path : app.icon_key;
+            !canonical_exe_path.empty() ? canonical_exe_path : app.icon_key;
         std::string resolved_icon = ExtractExecutableIconDataUri(path_source);
+        if (resolved_icon.empty() && !app.executable_path.empty() &&
+            app.executable_path != canonical_exe_path) {
+            resolved_icon = ExtractExecutableIconDataUri(app.executable_path);
+        }
         if (resolved_icon.empty()) {
             resolved_icon = app.icon_key;
         }
-        std::string exe_name = extract_executable_filename(
-            !app.executable_path.empty() ? app.executable_path : app.display_name);
+        std::string exe_name = process::CanonicalizeExecutableWithHint(
+            {.path_or_name = extract_executable_filename(
+                 !canonical_exe_path.empty() ? canonical_exe_path : canonical_display),
+             .executable_hint = canonical_display});
         if (exe_name.empty()) {
-            exe_name = app.display_name.empty() ? app.id : app.display_name;
+            exe_name = canonical_display.empty() ? canonical_id : canonical_display;
         }
+        const std::string display_label =
+            canonical_display.empty() ? canonical_id : canonical_display;
 
-        if (!app.id.starts_with("collector:")) {
+        if (!canonical_id.starts_with("collector:")) {
             const std::scoped_lock lock(mutex_);
             auto existing = std::ranges::find_if(
                 observed_connected_apps_,
-                [&](const bridge::ConnectedAppDto& item) { return item.id == app.id; });
+                [&](const bridge::ConnectedAppDto& item) { return item.id == canonical_id; });
             if (existing != observed_connected_apps_.end()) {
-                if (!app.executable_path.empty()) {
-                    existing->executable_path = app.executable_path;
+                if (!canonical_exe_path.empty() && existing->executable_path.empty()) {
+                    existing->executable_path = canonical_exe_path;
                 }
-                if (!exe_name.empty()) {
+                if (!exe_name.empty() && existing->executable_name.empty()) {
                     existing->executable_name = exe_name;
                 }
-                if (!app.display_name.empty()) {
-                    existing->display_name = app.display_name;
+                if (!canonical_display.empty() &&
+                    (existing->display_name.empty() ||
+                     existing->display_name == existing->executable_name)) {
+                    existing->display_name = canonical_display;
                 }
                 if (!resolved_icon.empty()) {
                     existing->icon_key = resolved_icon;
@@ -1135,10 +1164,10 @@ void CollectorCompanion::inject_ranking_snapshot(const ipc::RankingSnapshotMessa
                     std::max(existing->total_upload_bytes, app.total_upload_bytes);
             } else if (observed_connected_apps_.size() < 256U) {
                 observed_connected_apps_.push_back(bridge::ConnectedAppDto{
-                    .id = app.id,
-                    .executable_path = app.executable_path,
-                    .executable_name = std::move(exe_name),
-                    .display_name = app.display_name.empty() ? app.id : app.display_name,
+                    .id = canonical_id,
+                    .executable_path = canonical_exe_path,
+                    .executable_name = exe_name,
+                    .display_name = display_label,
                     .icon_key = resolved_icon,
                     .total_download_bytes = app.total_download_bytes,
                     .total_upload_bytes = app.total_upload_bytes,
@@ -1146,7 +1175,7 @@ void CollectorCompanion::inject_ranking_snapshot(const ipc::RankingSnapshotMessa
             }
         }
 
-        if (is_application_excluded(app.id, app.executable_path, app.display_name, excluded)) {
+        if (is_application_excluded(canonical_id, canonical_exe_path, display_label, excluded)) {
             excluded_dl_rate += app.download_bytes_per_sec;
             excluded_ul_rate += app.upload_bytes_per_sec;
             continue;
@@ -1157,16 +1186,33 @@ void CollectorCompanion::inject_ranking_snapshot(const ipc::RankingSnapshotMessa
 
         if (app.download_bytes_per_sec > 0U || app.upload_bytes_per_sec > 0U ||
             snapshot.applications.size() == 1U) {
-            dto.applications.push_back(bridge::RankingAppDto{
-                .id = app.id,
-                .executable_path = app.executable_path,
-                .display_name = app.display_name,
-                .icon_key = std::move(resolved_icon),
-                .download_bytes_per_sec = app.download_bytes_per_sec,
-                .upload_bytes_per_sec = app.upload_bytes_per_sec,
-                .total_download_bytes = app.total_download_bytes,
-                .total_upload_bytes = app.total_upload_bytes,
-            });
+            auto existing_dto =
+                std::ranges::find_if(dto.applications, [&](const bridge::RankingAppDto& item) {
+                    return item.id == canonical_id;
+                });
+            if (existing_dto != dto.applications.end()) {
+                existing_dto->download_bytes_per_sec += app.download_bytes_per_sec;
+                existing_dto->upload_bytes_per_sec += app.upload_bytes_per_sec;
+                existing_dto->total_download_bytes += app.total_download_bytes;
+                existing_dto->total_upload_bytes += app.total_upload_bytes;
+                if (existing_dto->executable_path.empty() && !canonical_exe_path.empty()) {
+                    existing_dto->executable_path = canonical_exe_path;
+                }
+                if (existing_dto->icon_key.empty() && !resolved_icon.empty()) {
+                    existing_dto->icon_key = resolved_icon;
+                }
+            } else {
+                dto.applications.push_back(bridge::RankingAppDto{
+                    .id = std::move(canonical_id),
+                    .executable_path = canonical_exe_path,
+                    .display_name = display_label,
+                    .icon_key = std::move(resolved_icon),
+                    .download_bytes_per_sec = app.download_bytes_per_sec,
+                    .upload_bytes_per_sec = app.upload_bytes_per_sec,
+                    .total_download_bytes = app.total_download_bytes,
+                    .total_upload_bytes = app.total_upload_bytes,
+                });
+            }
         }
     }
 

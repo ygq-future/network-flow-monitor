@@ -322,6 +322,96 @@ describe('SettingsCenter', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Log' }))
     fireEvent.click(screen.getByRole('button', { name: /↓ Download/i }))
   })
+
+  it('sorts By App leaderboard by total bytes descending by default even after drill-back and aggregates .bak entries', () => {
+    const bridge = new MockBridge(false)
+    renderWithProviders(<SettingsCenter initialTab="history" />, bridge)
+
+    act(() => {
+      bridge.emit('trafficHistoryUpdated', {
+        schemaVersion: 1,
+        days: [
+          {
+            date: '2026-11-19',
+            totalDownloadBytes: 600000,
+            totalUploadBytes: 400000,
+            applications: [
+              {
+                appId: 'exe:alpha.exe',
+                executablePath: 'C:\\Apps\\alpha.exe',
+                executableName: 'alpha.exe',
+                displayName: 'Alpha App',
+                iconKey: '',
+                downloadBytes: 100000,
+                uploadBytes: 100000,
+              },
+              {
+                appId: 'exe:omp.exe.1795051255894.91312.0.bak',
+                executablePath: 'D:\\Users\\sheepyu\\.bun\\bin\\omp.exe.1795051255894.91312.0.bak',
+                executableName: 'omp.exe.1795051255894.91312.0.bak',
+                displayName: 'omp.exe',
+                iconKey: '',
+                downloadBytes: 300000,
+                uploadBytes: 200000,
+              },
+              {
+                appId: 'exe:omp.exe',
+                executablePath: 'D:\\Users\\sheepyu\\.bun\\bin\\omp.exe',
+                executableName: 'omp.exe',
+                displayName: 'omp.exe',
+                iconKey: '',
+                downloadBytes: 200000,
+                uploadBytes: 100000,
+              },
+            ],
+          },
+          {
+            date: '2026-11-10',
+            totalDownloadBytes: 500000,
+            totalUploadBytes: 500000,
+            applications: [
+              {
+                appId: 'exe:zebra.exe',
+                executablePath: 'C:\\Apps\\zebra.exe',
+                executableName: 'zebra.exe',
+                displayName: 'Zebra App',
+                iconKey: '',
+                downloadBytes: 500000,
+                uploadBytes: 500000,
+              },
+            ],
+          },
+        ],
+      })
+    })
+
+    // Switch to By App leaderboard -> Zebra App (1,000,000) > aggregated omp.exe (800,000) > Alpha App (200,000)
+    fireEvent.click(screen.getByRole('button', { name: /By App/i }))
+    expect(screen.queryByText(/\.bak/i)).not.toBeInTheDocument()
+
+    const getRowOrder = () =>
+      Array.from(document.querySelectorAll('[title*="Click to inspect period breakdown"]')).map(
+        el => el.textContent ?? '',
+      )
+    const initialRows = getRowOrder()
+    expect(initialRows.length).toBe(3)
+    expect(initialRows[0]).toContain('Zebra App')
+    expect(initialRows[1]).toContain('omp.exe')
+    expect(initialRows[2]).toContain('Alpha App')
+    // Aggregated omp.exe only appeared on 2026-11-19 (1 distinct day, not 2)
+    expect(initialRows[1]).toContain('1')
+
+    // Drill into omp.exe (switches view to period breakdown sorted by date desc), then navigate Back via breadcrumb
+    fireEvent.click(screen.getByText('omp.exe'))
+    expect(screen.getByText('26/11/19')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Back'))
+
+    // Back on By App leaderboard: must restore default sort (total bytes descending), not alphabetical desc
+    const rowsAfterBack = getRowOrder()
+    expect(rowsAfterBack[0]).toContain('Zebra App')
+    expect(rowsAfterBack[1]).toContain('omp.exe')
+    expect(rowsAfterBack[2]).toContain('Alpha App')
+  })
   it('handles close button navigation', () => {
     const bridge = new MockBridge(false)
     const handleBack = vi.fn()

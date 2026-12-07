@@ -138,29 +138,130 @@ export function calculateHistoryBarFillPercent(
   return { totalFillPct: pct }
 }
 
-function mergeAppIntoMap(map: Map<string, AggregatedAppRecord>, app: TrafficHistoryAppEntryDto): void {
+export function canonicalizeBackupExecutable(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const slashIdx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
+  const nameStart = slashIdx >= 0 ? slashIdx + 1 : 0
+  const filename = trimmed.slice(nameStart)
+  const lowerName = filename.toLowerCase()
+  if (!lowerName.endsWith('.bak')) {
+    return trimmed
+  }
+  const exeDotIdx = lowerName.lastIndexOf('.exe.')
+  if (exeDotIdx <= 0) {
+    return trimmed
+  }
+  return trimmed.slice(0, nameStart + exeDotIdx + 4)
+}
+
+function extractCanonicalFileName(value: string, hintDisplayName?: string): string {
+  const clean = canonicalizeBackupExecutable(
+    value
+      .trim()
+      .replace(/^"+|"+$/g, '')
+      .replace(/\//g, '\\'),
+  )
+  const slashIdx = clean.lastIndexOf('\\')
+  const file = slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean
+  if (file.toLowerCase().endsWith('.bak') && hintDisplayName) {
+    const hintClean = canonicalizeBackupExecutable(hintDisplayName)
+    const hintLower = hintClean.toLowerCase()
+    if (hintLower.endsWith('.exe') && hintLower.length > 4) {
+      const hintStem = hintLower.slice(0, -4)
+      const bakStem = file.toLowerCase().slice(0, -4)
+      if (bakStem === hintStem || bakStem.startsWith(`${hintStem}.`)) {
+        return hintClean
+      }
+    }
+  }
+  return file
+}
+function canonicalizeBackupPath(path: string, hintDisplayName?: string): string {
+  const trimmed = canonicalizeBackupExecutable(path)
+  if (!trimmed) return ''
+  const file = extractCanonicalFileName(trimmed, hintDisplayName)
+  const slashIdx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
+  return slashIdx >= 0 ? `${trimmed.slice(0, slashIdx + 1)}${file}` : file
+}
+
+export function getCanonicalHistoryAppKey(app: TrafficHistoryAppEntryDto): string {
+  const canonicalDisplay = canonicalizeBackupExecutable(app.displayName || '')
+  let name = ''
+  if (app.executablePath) {
+    name = extractCanonicalFileName(app.executablePath, canonicalDisplay)
+  }
+  if (!name && app.executableName) {
+    name = extractCanonicalFileName(app.executableName, canonicalDisplay)
+  }
+  if (!name && canonicalDisplay) {
+    name = extractCanonicalFileName(canonicalDisplay)
+  }
+  if (!name && app.appId) {
+    let id = app.appId
+    for (const prefix of ['exe:', 'executable:', 'package-app:', 'package-family:', 'system:']) {
+      if (id.startsWith(prefix)) {
+        id = id.slice(prefix.length)
+        break
+      }
+    }
+    name = extractCanonicalFileName(id, canonicalDisplay)
+  }
+  if (name) {
+    return `exe:${name.toLowerCase()}`
+  }
+  return app.appId || app.executablePath || app.executableName || app.displayName
+}
+
+function mergeAppIntoMap(
+  map: Map<string, AggregatedAppRecord>,
+  app: TrafficHistoryAppEntryDto,
+  seenDays?: Map<string, Set<string>>,
+  dayDate?: string,
+): void {
   const dl = Number(app.downloadBytes) || 0
   const ul = Number(app.uploadBytes) || 0
   if (dl <= 0 && ul <= 0) return
-  const key = app.appId || app.executablePath || app.executableName || app.displayName
+  const key = getCanonicalHistoryAppKey(app)
+  const cleanDisplay = canonicalizeBackupExecutable(app.displayName || '')
+  const cleanPath = app.executablePath ? canonicalizeBackupPath(app.executablePath, cleanDisplay) : ''
+  const cleanExeName = extractCanonicalFileName(app.executableName || cleanPath || cleanDisplay, cleanDisplay)
+
+  let daySet = seenDays?.get(key)
+  if (seenDays && !daySet) {
+    daySet = new Set<string>()
+    seenDays.set(key, daySet)
+  }
+  const isNewDay = !daySet || !dayDate || !daySet.has(dayDate)
+  if (daySet && dayDate) {
+    daySet.add(dayDate)
+  }
+
   const existing = map.get(key)
   if (existing) {
     existing.downloadBytes += dl
     existing.uploadBytes += ul
     existing.totalBytes += dl + ul
-    existing.activeDaysCount += 1
-    if (!existing.executablePath && app.executablePath) existing.executablePath = app.executablePath
-    if (!existing.executableName && app.executableName) existing.executableName = app.executableName
-    if (!existing.displayName && app.displayName) existing.displayName = app.displayName
+    if (isNewDay) {
+      existing.activeDaysCount += 1
+    }
+    if (!existing.executablePath && cleanPath) existing.executablePath = cleanPath
+    if (!existing.executableName && cleanExeName) existing.executableName = cleanExeName
+    if (
+      cleanDisplay &&
+      (!existing.displayName || (existing.displayName === existing.executableName && cleanDisplay !== cleanExeName))
+    ) {
+      existing.displayName = cleanDisplay
+    }
     if ((!existing.iconKey || !existing.iconKey.startsWith('data:')) && app.iconKey) {
       existing.iconKey = app.iconKey
     }
   } else {
     map.set(key, {
       appId: key,
-      executablePath: app.executablePath || '',
-      executableName: app.executableName || app.displayName || key,
-      displayName: app.displayName || app.executableName || key,
+      executablePath: cleanPath,
+      executableName: cleanExeName || cleanDisplay || key,
+      displayName: cleanDisplay || cleanExeName || key,
       iconKey: app.iconKey || '',
       downloadBytes: dl,
       uploadBytes: ul,
@@ -177,6 +278,7 @@ export function aggregatePeriods(
   withinPeriodCheck?: { granularity: HistoryPeriodGranularity; periodKey: string },
 ): PeriodBucket[] {
   const buckets = new Map<string, PeriodBucket>()
+  const bucketSeenDays = new Map<string, Map<string, Set<string>>>()
   for (const day of days) {
     if (withinPeriodCheck) {
       const parentPeriod = getPeriodKeyAndLabel(day.date, withinPeriodCheck.granularity)
@@ -186,8 +288,9 @@ export function aggregatePeriods(
     }
     const { key, label } = getPeriodKeyAndLabel(day.date, granularity)
     let bucket = buckets.get(key)
+    let seenDays = bucketSeenDays.get(key)
     for (const app of day.applications) {
-      const appKey = app.appId || app.executablePath || app.executableName || app.displayName
+      const appKey = getCanonicalHistoryAppKey(app)
       if (filterAppId && appKey !== filterAppId) {
         continue
       }
@@ -205,10 +308,14 @@ export function aggregatePeriods(
         }
         buckets.set(key, bucket)
       }
+      if (!seenDays) {
+        seenDays = new Map<string, Set<string>>()
+        bucketSeenDays.set(key, seenDays)
+      }
       bucket.downloadBytes += dl
       bucket.uploadBytes += ul
       bucket.totalBytes += dl + ul
-      mergeAppIntoMap(bucket.applications, app)
+      mergeAppIntoMap(bucket.applications, app, seenDays, day.date)
     }
   }
   return Array.from(buckets.values())
@@ -219,6 +326,7 @@ export function aggregateApplications(
   withinPeriodCheck?: { granularity: HistoryPeriodGranularity; periodKey: string },
 ): AggregatedAppRecord[] {
   const appMap = new Map<string, AggregatedAppRecord>()
+  const seenDays = new Map<string, Set<string>>()
   for (const day of days) {
     if (withinPeriodCheck) {
       const parentPeriod = getPeriodKeyAndLabel(day.date, withinPeriodCheck.granularity)
@@ -227,10 +335,18 @@ export function aggregateApplications(
       }
     }
     for (const app of day.applications) {
-      mergeAppIntoMap(appMap, app)
+      mergeAppIntoMap(appMap, app, seenDays, day.date)
     }
   }
   return Array.from(appMap.values())
+}
+
+function getShowingMode(rootDimension: HistoryRootDimension, drillStack: HistoryDrillNode[]): 'periods' | 'apps' {
+  const topDrill = drillStack.length > 0 ? drillStack[drillStack.length - 1] : null
+  if (topDrill) {
+    return topDrill.kind === 'period' ? 'apps' : 'periods'
+  }
+  return rootDimension === 'time' ? 'periods' : 'apps'
 }
 
 export interface TrafficHistoryPanelProps {
@@ -270,7 +386,7 @@ export const TrafficHistoryPanel: React.FC<TrafficHistoryPanelProps> = ({
   const [granularity, setGranularity] = useState<HistoryPeriodGranularity>('day')
   const [scaleMode, setScaleMode] = useState<HistoryScaleMode>('logarithmic')
   const [searchQuery, setSearchQuery] = useState('')
-  const [sortField, setSortField] = useState<HistorySortField>('total')
+  const [sortField, setSortField] = useState<HistorySortField>('name')
   const [sortDirection, setSortDirection] = useState<HistorySortDirection>('desc')
   const [drillStack, setDrillStack] = useState<HistoryDrillNode[]>([])
 
@@ -280,15 +396,7 @@ export const TrafficHistoryPanel: React.FC<TrafficHistoryPanelProps> = ({
   //   - rootDimension === 'app': showing aggregated app rows across all time
   // - If top of drillStack is 'period': showing aggregated app rows within that period
   // - If top of drillStack is 'app': showing period rows (at current granularity) for that app (optionally scoped to an ancestor period if any)
-  const topDrill = drillStack.length > 0 ? drillStack[drillStack.length - 1] : null
-  const showingMode: 'periods' | 'apps' = topDrill
-    ? topDrill.kind === 'period'
-      ? 'apps'
-      : 'periods'
-    : rootDimension === 'time'
-      ? 'periods'
-      : 'apps'
-
+  const showingMode: 'periods' | 'apps' = getShowingMode(rootDimension, drillStack)
   const activePeriodConstraint = useMemo(() => {
     for (let i = drillStack.length - 1; i >= 0; i--) {
       const node = drillStack[i]
@@ -423,32 +531,37 @@ export const TrafficHistoryPanel: React.FC<TrafficHistoryPanelProps> = ({
     }
   }
 
-  const handleSwitchRootDimension = (dim: HistoryRootDimension) => {
-    setRootDimension(dim)
-    setDrillStack([])
-    setSortField(dim === 'time' ? 'name' : 'total')
+  const applyDefaultSortForMode = (mode: 'periods' | 'apps') => {
+    setSortField(mode === 'apps' ? 'total' : 'name')
     setSortDirection('desc')
+  }
+
+  const handleSwitchRootDimension = (dim: HistoryRootDimension) => {
+    const nextDrillStack: HistoryDrillNode[] = []
+    setRootDimension(dim)
+    setDrillStack(nextDrillStack)
+    applyDefaultSortForMode(getShowingMode(dim, nextDrillStack))
     onLayoutChange?.()
   }
 
   const handleRowClick = (row: UnifiedRowItem) => {
     if (!row.canDrillDown) return
     if (row.kind === 'period') {
-      setDrillStack(prev => [
-        ...prev,
+      const nextDrillStack: HistoryDrillNode[] = [
+        ...drillStack,
         {
           kind: 'period',
           periodKey: row.id,
           periodLabel: row.primaryLabel,
           granularity,
         },
-      ])
-      setSortField('total')
-      setSortDirection('desc')
+      ]
+      setDrillStack(nextDrillStack)
+      applyDefaultSortForMode(getShowingMode(rootDimension, nextDrillStack))
       onLayoutChange?.()
     } else if (row.kind === 'app') {
-      setDrillStack(prev => [
-        ...prev,
+      const nextDrillStack: HistoryDrillNode[] = [
+        ...drillStack,
         {
           kind: 'app',
           appId: row.id,
@@ -457,22 +570,19 @@ export const TrafficHistoryPanel: React.FC<TrafficHistoryPanelProps> = ({
           executablePath: row.executablePath || '',
           iconKey: row.iconKey || '',
         },
-      ])
-      setSortField('name')
-      setSortDirection('desc')
+      ]
+      setDrillStack(nextDrillStack)
+      applyDefaultSortForMode(getShowingMode(rootDimension, nextDrillStack))
       onLayoutChange?.()
     }
   }
 
   const handleBreadcrumbClick = (index: number) => {
-    if (index < 0) {
-      setDrillStack([])
-    } else {
-      setDrillStack(prev => prev.slice(0, index + 1))
-    }
+    const nextDrillStack = index < 0 ? [] : drillStack.slice(0, index + 1)
+    setDrillStack(nextDrillStack)
+    applyDefaultSortForMode(getShowingMode(rootDimension, nextDrillStack))
     onLayoutChange?.()
   }
-
   const renderSortIcon = (field: HistorySortField) => {
     if (sortField !== field) {
       return <ArrowUpDown className="h-2.5 w-2.5 shrink-0 opacity-40" />
@@ -540,7 +650,9 @@ export const TrafficHistoryPanel: React.FC<TrafficHistoryPanelProps> = ({
                     setGranularity(opt.id)
                     // If currently drilled into a period and user changes granularity, reset period drill
                     if (drillStack.some(n => n.kind === 'period')) {
-                      setDrillStack(prev => prev.filter(n => n.kind !== 'period'))
+                      const nextDrillStack = drillStack.filter(n => n.kind !== 'period')
+                      setDrillStack(nextDrillStack)
+                      applyDefaultSortForMode(getShowingMode(rootDimension, nextDrillStack))
                     }
                     onLayoutChange?.()
                   }}

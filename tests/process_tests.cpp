@@ -143,6 +143,46 @@ void CheckPathNormalization(TestContext& context) {
                   "invalid supplied path is diagnostic");
 }
 
+void CheckBackupExecutableCanonicalization(TestContext& context) {
+    using nfm::process::CanonicalizeExecutablePathOrName;
+
+    context.Check(CanonicalizeExecutablePathOrName(
+                      R"(D:\Users\sheepyu\.bun\bin\omp.exe.1795051255894.91312.0.bak)") ==
+                      R"(D:\Users\sheepyu\.bun\bin\omp.exe)",
+                  "timestamped .exe.*.bak backup path strips backup suffix");
+    context.Check(CanonicalizeExecutablePathOrName(R"(C:\Apps\tool.EXE.BAK)") ==
+                      R"(C:\Apps\tool.EXE)",
+                  "simple .EXE.BAK backup path strips backup suffix case-insensitively");
+    context.Check(CanonicalizeExecutablePathOrName(R"(C:\Backup.bak\app.exe)") ==
+                      R"(C:\Backup.bak\app.exe)",
+                  "directory containing .bak does not modify real .exe filename");
+    context.Check(CanonicalizeExecutablePathOrName(R"(C:\Apps\app.exe.config)") ==
+                      R"(C:\Apps\app.exe.config)",
+                  "non-.bak extension after .exe is untouched");
+    context.Check(CanonicalizeExecutablePathOrName(R"(C:\Apps\.exe.bak)") == R"(C:\Apps\.exe.bak)",
+                  "empty executable stem before .exe.bak is untouched");
+
+    const ProcessInstanceId first{.pid = 11U, .generation = 1U};
+    const ProcessInstanceId second{.pid = 12U, .generation = 2U};
+    const auto live_omp = Resolve(first, {.image_path = R"(D:\Users\sheepyu\.bun\bin\omp.exe)",
+                                          .image_name_hint = "omp.exe"});
+    const auto bak_omp = Resolve(
+        second, {.image_path = R"(D:\Users\sheepyu\.bun\bin\omp.exe.1795051255894.91312.0.bak)",
+                 .image_name_hint = "omp.exe.1795051255894.91312.0.bak"});
+    context.Check(live_omp.ok() && bak_omp.ok(), "both live and .bak omp resolve");
+    context.Check(live_omp.identity.id == bak_omp.identity.id &&
+                      live_omp.identity.id == R"(executable:D:\Users\sheepyu\.bun\bin\omp.exe)",
+                  "live and .bak updater rename share canonical executable identity");
+    context.Check(bak_omp.identity.metadata.display_name == "omp.exe" &&
+                      bak_omp.identity.metadata.icon_key == R"(D:\Users\sheepyu\.bun\bin\omp.exe)",
+                  "canonicalized .bak process uses canonical display_name and icon_key");
+
+    const auto stem_bak = Resolve(second, {.image_path = R"(D:\Users\sheepyu\.bun\bin\omp.bak)",
+                                           .image_name_hint = "omp.exe"});
+    context.Check(stem_bak.identity.id == R"(executable:D:\Users\sheepyu\.bun\bin\omp.exe)",
+                  "stem .bak path recovers canonical .exe via image_name_hint");
+}
+
 } // namespace
 
 int Run() {
@@ -151,6 +191,7 @@ int Run() {
     CheckSystemAndUnresolvedIdentity(context);
     CheckPathIdentitySeparation(context);
     CheckPathNormalization(context);
+    CheckBackupExecutableCanonicalization(context);
     return context.failures();
 }
 } // namespace identity_resolver_suite

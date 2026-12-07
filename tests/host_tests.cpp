@@ -964,6 +964,41 @@ void CheckCollectorCompanionInjections(TestContext& context) {
     context.Check(observed.applications.size() >= 2U,
                   "observed connected applications retain both apps for settings selection");
     companion.set_excluded_programs({});
+    companion.set_excluded_programs({"omp.exe"});
+    nfm::ipc::RankingSnapshotMessage bak_snap{
+        .seq = 3,
+        .monotonic_ms = 3000,
+        .status = "Ready",
+        .total_rate = {.download_bytes_per_sec = 3000, .upload_bytes_per_sec = 500},
+        .applications =
+            {
+                nfm::ipc::RankingApplication{
+                    .id =
+                        R"(executable:D:\Users\sheepyu\.bun\bin\omp.exe.1795051255894.91312.0.bak)",
+                    .executable_path =
+                        R"(D:\Users\sheepyu\.bun\bin\omp.exe.1795051255894.91312.0.bak)",
+                    .display_name = "omp.exe",
+                    .download_bytes_per_sec = 2000,
+                    .upload_bytes_per_sec = 300,
+                    .total_download_bytes = 20000,
+                    .total_upload_bytes = 3000,
+                },
+                nfm::ipc::RankingApplication{
+                    .id = R"(executable:C:\Apps\edge.exe)",
+                    .executable_path = R"(C:\Apps\edge.exe)",
+                    .display_name = "Edge",
+                    .download_bytes_per_sec = 1000,
+                    .upload_bytes_per_sec = 200,
+                    .total_download_bytes = 10000,
+                    .total_upload_bytes = 2000,
+                },
+            },
+    };
+    companion.inject_ranking_snapshot(bak_snap);
+    context.Check(latest_ranking.applications.size() == 1U &&
+                      latest_ranking.applications[0].display_name == "Edge",
+                  "excluded omp.exe rule also excludes omp.exe.*.bak variant");
+    companion.set_excluded_programs({});
     // 3c. Check inactive ETW session diagnostic logging and error message propagation
     std::vector<std::pair<bool, std::string>> diagnostics;
     companion.set_diagnostic_callback([&](bool is_error, std::string_view message) {
@@ -2414,12 +2449,133 @@ void TestSameNameDifferentPathsMerge(TestContext& ctx) {
     std::filesystem::remove_all(temp_dir, ec);
 }
 
+void TestBackupVariantsCollapseInRecordAndReload(TestContext& ctx) {
+    using nfm::host::history::TrafficHistoryStore;
+    using nfm::ipc::RankingApplication;
+    using nfm::ipc::RankingSnapshotMessage;
+
+    const auto temp_dir = std::filesystem::temp_directory_path() /
+                          ("nfm_history_bak_test_" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir / L"data", ec);
+    const auto history_file = temp_dir / L"data" / L"traffic_history.json";
+
+    // 1. Legacy persisted traffic_history.json containing omp.exe and two .bak entries on one day
+    // plus a standalone .bak entry on another day.
+    {
+        std::ofstream out(history_file, std::ios::binary | std::ios::trunc);
+        out << R"({
+  "schema_version": 1,
+  "days": [
+    {
+      "date": "2026-11-19",
+      "applications": [
+        {
+          "app_id": "exe:omp.exe.1795051255894.91312.0.bak",
+          "executable_path": "D:\\Users\\sheepyu\\.bun\\bin\\omp.exe.1795051255894.91312.0.bak",
+          "executable_name": "omp.exe.1795051255894.91312.0.bak",
+          "display_name": "omp.exe",
+          "download_bytes": 300,
+          "upload_bytes": 700
+        }
+      ]
+    },
+    {
+      "date": "2026-11-10",
+      "applications": [
+        {
+          "app_id": "exe:omp.exe",
+          "executable_path": "D:\\Users\\sheepyu\\.bun\\bin\\omp.exe",
+          "executable_name": "omp.exe",
+          "display_name": "omp.exe",
+          "download_bytes": 1000,
+          "upload_bytes": 2000
+        },
+        {
+          "app_id": "exe:omp.exe.1794215258958.141488.0.bak",
+          "executable_path": "D:\\Users\\sheepyu\\.bun\\bin\\omp.exe.1794215258958.141488.0.bak",
+          "executable_name": "omp.exe.1794215258958.141488.0.bak",
+          "display_name": "omp.exe",
+          "download_bytes": 400,
+          "upload_bytes": 600
+        },
+        {
+          "app_id": "exe:omp.exe.1794278072569.173040.0.bak",
+          "executable_path": "D:\\Users\\sheepyu\\.bun\\bin\\omp.exe.1794278072569.173040.0.bak",
+          "executable_name": "omp.exe.1794278072569.173040.0.bak",
+          "display_name": "omp.exe",
+          "download_bytes": 100,
+          "upload_bytes": 200
+        }
+      ]
+    }
+  ]
+})";
+    }
+
+    TrafficHistoryStore store(history_file, []() { return std::string{"2026-11-19"}; });
+    ctx.Check(store.load(), "legacy history with .bak entries loads");
+    ctx.Check(store.is_dirty(), "loading legacy .bak entries marks store dirty for rewrite");
+
+    const auto dto_after_load = store.export_dto({}, false);
+    ctx.Check(dto_after_load.days.size() == 2U, "two days loaded");
+    if (dto_after_load.days.size() == 2U) {
+        const auto& day19 = dto_after_load.days[0];
+        ctx.Check(
+            day19.applications.size() == 1U && day19.applications[0].app_id == "exe:omp.exe" &&
+                day19.applications[0].executable_name == "omp.exe" &&
+                day19.applications[0].executable_path == R"(D:\Users\sheepyu\.bun\bin\omp.exe)",
+            "standalone .bak entry canonicalizes to exe:omp.exe and clean executable_path");
+
+        const auto& day10 = dto_after_load.days[1];
+        ctx.Check(day10.applications.size() == 1U &&
+                      day10.applications[0].app_id == "exe:omp.exe" &&
+                      day10.applications[0].download_bytes == 1500U &&
+                      day10.applications[0].upload_bytes == 2800U,
+                  "same-day omp.exe and .bak entries collapse and sum bytes");
+    }
+
+    // 2. Recording a live snapshot containing another .bak variant also merges into exe:omp.exe
+    store.on_session_reset("session_bak");
+    const RankingSnapshotMessage live_bak_snap{
+        .seq = 1U,
+        .monotonic_ms = 1000U,
+        .status = "Ready",
+        .applications =
+            {
+                RankingApplication{
+                    .id = R"(executable:D:\Users\sheepyu\.bun\bin\omp.exe.999999.1.0.bak)",
+                    .executable_path = R"(D:\Users\sheepyu\.bun\bin\omp.exe.999999.1.0.bak)",
+                    .display_name = "omp.exe",
+                    .total_download_bytes = 50U,
+                    .total_upload_bytes = 150U,
+                },
+            },
+    };
+    ctx.Check(store.record_snapshot(live_bak_snap, {}), "live .bak snapshot recorded");
+    const auto dto_after_live = store.export_dto({}, false);
+    if (!dto_after_live.days.empty()) {
+        const auto& day19 = dto_after_live.days[0];
+        ctx.Check(day19.applications.size() == 1U && day19.applications[0].download_bytes == 350U &&
+                      day19.applications[0].upload_bytes == 850U,
+                  "live .bak snapshot merges into existing exe:omp.exe day bucket");
+    }
+
+    ctx.Check(store.save_if_dirty(), "cleaned history persists atomically");
+    TrafficHistoryStore clean_reload(history_file);
+    ctx.Check(clean_reload.load() && !clean_reload.is_dirty(),
+              "reloading cleaned history requires no further migration");
+    std::filesystem::remove_all(temp_dir, ec);
+}
+
 } // namespace
 
 int Run() {
     TestContext ctx;
     Test2DPersistenceDeltaAndExclusionFiltering(ctx);
     TestSameNameDifferentPathsMerge(ctx);
+    TestBackupVariantsCollapseInRecordAndReload(ctx);
     return ctx.failures();
 }
 } // namespace traffic_history_suite

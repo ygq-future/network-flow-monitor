@@ -846,3 +846,14 @@ Product Host and frontend implementation remain Ticket 01 work.
   - `ProductHost` 新增 `is_collector_warning()` 与 `apply_collector_status()` 统一状态应用路径，`apply_taskbar_monitor_config()` 在启动等待期不再触发任务栏黄色 `N/A`；若启动后连续 3 秒未收到状态并触发 `DataLivenessAction::CollectorUnavailable`，自动落入异常警告态并在后续恢复连接时自动清除。
 - **测试 (`tests/host_tests.cpp`)**：
   - 扩展 `native_monitor_surface_suite`，验证 `MonitorSurfaceModel` / `NativeMonitorSurface` 启动待连接期不产生警告胶囊且显示 `正在启动...` / `Starting...`，`Stopped` / `Failed` 切换为警告并显示 `Disconnected`，重连后清除警告；验证 `ProductHost` 初始化期无黄色警告闪现、失败任务投递后激活警告及健康状态到达后恢复。
+
+## 第六十四轮 应用总榜默认总流量倒序与 `.bak` 备份进程聚合 — complete
+
+- **问题根因 (`TrafficHistoryPanel.tsx`, `identity_resolver.cpp`, `traffic_history_store.cpp`, `collector_companion.cpp`)**：
+  - `TrafficHistoryPanel` 仅在切换根维度和下钻行时重设排序字段，点击面包屑或返回上一级（`handleBreadcrumbClick`）未按目标视图恢复默认排序，导致从应用明细返回「按应用总榜」或时段明细时仍沿用 `name` 倒序；初始挂载处于「按时间统计」时默认排序亦与切换回该维度不一致。
+  - Windows 应用热更新/移动期间会将运行中的可执行文件重命名为 `.exe.<timestamp>.<pid>.0.bak` 等 `.bak` 备份文件（如 `omp.exe.*.bak`），`ResolveApplicationIdentity`、`CollectorCompanion` 与 `TrafficHistoryStore` 直接按含 `.bak` 的路径或文件名分桶，导致实时排行、排除匹配与历史流量将同一应用拆成多条独立记录。
+- **修复 (`identity_resolver.*`, `src/CMakeLists.txt`, `traffic_history_store.cpp`, `collector_companion.cpp`, `TrafficHistoryPanel.tsx`)**：
+  - 在 `nfm::process` 提取单一权威规则 `CanonicalizeExecutablePathOrName` / `CanonicalizeExecutableWithHint`，剥离文件名尾部 `.exe.*.bak` / `.exe.bak` 备份后缀（并在仅含 `<stem>.bak` 时结合进程名提示还原 `<stem>.exe`），`ResolveApplicationIdentity`、`CollectorCompanion` 与 `TrafficHistoryStore` 统一复用，实时采集、排除规则与历史存储（含加载旧 `traffic_history.json` 时的自动合并迁移）将 `.bak` 变体聚合回原应用；
+  - `TrafficHistoryPanel` 在视图切换、下钻与面包屑返回时统一应用视图默认排序（「按应用总榜」及周期内应用列表默认按总流量倒序，时间序列视图默认按周期倒序），前端聚合辅助函数同步对 `.bak` 条目去重并按自然日去重计数。
+- **测试 (`tests/process_tests.cpp`, `tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`)**：
+  - 新增 `CheckBackupExecutableCanonicalization`、`TestBackupVariantsCollapseInRecordAndReload`、`.bak` 排除过滤与前端 `SettingsCenter.test.tsx` 总流量倒序回归/返回恢复及 `.bak` 聚合单测。

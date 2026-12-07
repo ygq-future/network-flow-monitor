@@ -46,8 +46,14 @@ struct IdentityResolutionResult {
     [[nodiscard]] bool ok() const noexcept;
 };
 
-[[nodiscard]] std::optional<std::string> NormalizeWindowsImagePath(std::string_view path);
+struct CanonicalExecutableRequest {
+    std::string_view path_or_name;
+    std::string_view executable_hint;
+};
 
+[[nodiscard]] std::optional<std::string> NormalizeWindowsImagePath(std::string_view path);
+[[nodiscard]] std::string CanonicalizeExecutablePathOrName(std::string_view path_or_name);
+[[nodiscard]] std::string CanonicalizeExecutableWithHint(CanonicalExecutableRequest request);
 [[nodiscard]] IdentityResolutionResult ResolveApplicationIdentity(ProcessInstanceId instance,
                                                                   const ProcessProbeData& data);
 

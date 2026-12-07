@@ -179,7 +179,7 @@ export class MockBridge extends NativeBridge {
   }
   private currentUpdateStatus: UpdateStatusDto = {
     state: 'Idle',
-    currentVersion: '0.3.8',
+    currentVersion: '0.3.9',
     latestVersion: '',
     downloadProgressPercent: 0,
     errorMessage: '',

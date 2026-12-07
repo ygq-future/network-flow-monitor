@@ -869,3 +869,8 @@ Product Host and frontend implementation remain Ticket 01 work.
 - **测试 (`tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`, `apps/nfm-ui/src/test/ProductSurface.test.tsx`)**：
   - C++ `host_tests.cpp` 新增 `SetSettingsRoute` 协议编解码/分发测试，以及切换至 `history` 并调高尺寸 -> 关闭 -> 等待 60 秒回收 -> 重开恢复 `history` 路由、加载高度与 `surfaceChanged` 载荷及显式路由切回缓存高度的回归测试；
   - 前端新增 `setSettingsRoute` 同步单测与 WebView2 模式下首帧 `surfaceChanged` 到达前不挂载 `SettingsCenter`、不上报 `resizeSettingsWindow` 的冷启动单测。
+
+## 第六十六轮 v0.3.9 版本发布 — complete
+
+- 同步 `CMakeLists.txt`、`apps/nfm-ui/package.json`、`resources/network_flow_monitor.rc`、Bridge/UI 默认版本回退、`docs/development.md` 与 `.github/release-note/v0.3.9.md` 至 `0.3.9`。
+- 汇总 `v0.3.8..HEAD` 的原生浮层渲染与空闲 WebView 回收、采集器异常告警与启动防闪烁、按应用总榜默认排序与 `.bak` 进程聚合、以及设置中心路由与加载高度一致恢复等改进。

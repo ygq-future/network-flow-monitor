@@ -35,6 +35,39 @@ constexpr std::chrono::milliseconds kHistoryPushInterval{30'000};
     }
     return false;
 }
+enum class SettingsRouteKind : std::uint8_t {
+    General = 0U,
+    Capsule = 1U,
+    Taskbar = 2U,
+    History = 3U,
+};
+
+[[nodiscard]] constexpr SettingsRouteKind parse_settings_route(std::string_view route) noexcept {
+    if (route == "capsule" || route == "monitor") {
+        return SettingsRouteKind::Capsule;
+    }
+    if (route == "taskbar") {
+        return SettingsRouteKind::Taskbar;
+    }
+    if (route == "history") {
+        return SettingsRouteKind::History;
+    }
+    return SettingsRouteKind::General;
+}
+
+[[nodiscard]] constexpr std::string_view to_route_string(SettingsRouteKind kind) noexcept {
+    switch (kind) {
+    case SettingsRouteKind::Capsule:
+        return "capsule";
+    case SettingsRouteKind::Taskbar:
+        return "taskbar";
+    case SettingsRouteKind::History:
+        return "history";
+    case SettingsRouteKind::General:
+    default:
+        return "general";
+    }
+}
 } // namespace
 
 SettingsWindowBoundsPx compute_settings_window_bounds(
@@ -681,7 +714,7 @@ void ProductHost::on_surface_pointer_up(surface::ScreenPoint point) {
         return;
     }
     if (action == surface::SurfaceInteractionAction::OpenSettings) {
-        on_open_settings("general");
+        on_open_settings("");
         return;
     }
     if (!coordinator_) {
@@ -1879,6 +1912,8 @@ void ProductHost::on_resize_settings_window(int height_dip) {
         std::clamp(height_dip, kSettingsSurfaceMinHeightDip, kSettingsSurfaceMaxHeightDip);
     const bool target_changed = (settings_height_dip_ != clamped_dip);
     settings_height_dip_ = clamped_dip;
+    settings_route_heights_dip_[static_cast<std::size_t>(
+        parse_settings_route(settings_active_route_))] = clamped_dip;
     if (!settings_window_ || settings_window_->hwnd() == nullptr) {
         settings_height_anim_.snap(static_cast<float>(clamped_dip));
         return;
@@ -1901,9 +1936,25 @@ void ProductHost::on_resize_settings_window(int height_dip) {
         });
     }
 }
+void ProductHost::on_set_settings_route(std::string_view route) {
+    if (route.empty()) {
+        return;
+    }
+    settings_active_route_.assign(to_route_string(parse_settings_route(route)));
+}
+
 void ProductHost::on_open_settings(std::string_view route) {
+    const bool was_visible = settings_surface_visible_;
     if (!route.empty()) {
-        settings_active_route_ = std::string{route};
+        const SettingsRouteKind kind = parse_settings_route(route);
+        settings_active_route_.assign(to_route_string(kind));
+        if (!was_visible || !settings_webview_loaded_) {
+            const int cached_height = settings_route_heights_dip_[static_cast<std::size_t>(kind)];
+            if (cached_height > 0) {
+                settings_height_dip_ = cached_height;
+                settings_height_anim_.snap(static_cast<float>(cached_height));
+            }
+        }
     } else if (settings_active_route_.empty()) {
         settings_active_route_ = "general";
     }
@@ -1936,10 +1987,10 @@ void ProductHost::on_request_config() {
                 settings_bridge_->post_connected_applications(
                     collector_companion_->connected_applications());
             }
-            if (traffic_history_store_) {
-                settings_bridge_->post_traffic_history(
-                    traffic_history_store_->export_dto(current_config_.ranking.excluded_programs));
-            }
+        }
+        if (traffic_history_store_) {
+            settings_bridge_->post_traffic_history(
+                traffic_history_store_->export_dto(current_config_.ranking.excluded_programs));
         }
     }
     broadcast_to_all_bridges([this](bridge::INativeBridge& b) {

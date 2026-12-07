@@ -1,33 +1,32 @@
 import React from 'react'
-import { BridgeProvider, useBridge, useSurface } from '../bridge/BridgeContext'
+import { BridgeProvider, useBridge, useHasSurface, useSurface } from '../bridge/BridgeContext'
 import { ThemeProvider, useTheme } from '../shared/theme/ThemeContext'
 import { I18nProvider } from '../shared/i18n/I18nContext'
-import { SettingsCenter } from '../features/settings/SettingsCenter'
+import { LegacySettingsTab, normalizeSettingsTab, SettingsCenter } from '../features/settings/SettingsCenter'
 
 const SettingsSurface: React.FC = () => {
   const bridge = useBridge()
   const surface = useSurface()
+  const hasSurface = useHasSurface()
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === 'Dark'
   const bgStyle = isDark ? '#09090b' : '#ffffff'
-  const initialTab =
-    surface.route === 'history' || surface.route === 'capsule' || surface.route === 'taskbar'
-      ? surface.route
-      : 'general'
-
+  const initialTab = normalizeSettingsTab((surface.route ?? 'general') as LegacySettingsTab)
   return (
     <div
       style={{
         backgroundColor: bgStyle,
       }}
       className="flex h-full w-full flex-col overflow-hidden bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-      <main className="min-h-0 flex-1 overflow-hidden">
-        <SettingsCenter
-          initialTab={initialTab}
-          onBack={() => bridge.sendCommand('hideMonitor')}
-          onStartDrag={() => bridge.sendCommand('startWindowDrag')}
-        />
-      </main>
+      {hasSurface && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <SettingsCenter
+            initialTab={initialTab}
+            onBack={() => bridge.sendCommand('hideMonitor')}
+            onStartDrag={() => bridge.sendCommand('startWindowDrag')}
+          />
+        </main>
+      )}
     </div>
   )
 }

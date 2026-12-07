@@ -239,7 +239,8 @@ bool BridgeDispatcher::parse_web_command(std::string_view raw_json, WebCommand* 
                 }
                 break;
             }
-            case WebCommandType::OpenSettings: {
+            case WebCommandType::OpenSettings:
+            case WebCommandType::SetSettingsRoute: {
                 yyjson_val* route_val = yyjson_obj_get(payload_val, "route");
                 if (route_val != nullptr && yyjson_is_str(route_val)) {
                     command_out->route = yyjson_get_str(route_val);
@@ -335,6 +336,11 @@ bool BridgeDispatcher::dispatch_web_message(std::string_view raw_json, BridgeErr
         break;
     case WebCommandType::OpenSettings:
         handler_->on_open_settings(cmd.route.value_or(""));
+        break;
+    case WebCommandType::SetSettingsRoute:
+        if (cmd.route.has_value() && !cmd.route->empty()) {
+            handler_->on_set_settings_route(*cmd.route);
+        }
         break;
     case WebCommandType::RequestConfig:
         handler_->on_request_config();

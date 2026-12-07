@@ -5,6 +5,7 @@ export type WebCommandType =
   | 'hideMonitor'
   | 'setPin'
   | 'openSettings'
+  | 'setSettingsRoute'
   | 'requestConfig'
   | 'updateSetting'
   | 'retryCollector'

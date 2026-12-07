@@ -58,6 +58,8 @@ class MockBridgeCommandHandler : public nfm::host::bridge::IBridgeCommandHandler
     bool pinned_val{false};
     bool open_settings_called{false};
     std::string route_val;
+    bool set_settings_route_called{false};
+    std::string set_settings_route_val;
     bool request_config_called{false};
     bool update_setting_called{false};
     std::string setting_key_val;
@@ -92,6 +94,10 @@ class MockBridgeCommandHandler : public nfm::host::bridge::IBridgeCommandHandler
     void on_open_settings(std::string_view route) override {
         open_settings_called = true;
         route_val = route;
+    }
+    void on_set_settings_route(std::string_view route) override {
+        set_settings_route_called = true;
+        set_settings_route_val = route;
     }
     void on_request_config() override {
         request_config_called = true;
@@ -163,6 +169,10 @@ void CheckEnumMappings(TestContext& context) {
     context.Check(parse_web_command_type("resizeSettingsWindow") ==
                       WebCommandType::ResizeSettingsWindow,
                   "Parse resizeSettingsWindow");
+    context.Check(to_string(WebCommandType::SetSettingsRoute) == "setSettingsRoute",
+                  "SetSettingsRoute to string");
+    context.Check(parse_web_command_type("setSettingsRoute") == WebCommandType::SetSettingsRoute,
+                  "Parse setSettingsRoute");
     context.Check(parse_web_command_type("openLogDirectory") == WebCommandType::OpenLogDirectory,
                   "Parse openLogDirectory");
     context.Check(parse_web_command_type("checkForUpdate") == WebCommandType::CheckForUpdate,
@@ -343,6 +353,18 @@ void CheckDispatchCommands(TestContext& context) {
             R"({"type":"downloadAndApplyUpdate","version":1,"commandId":"cmd_12b"})", &err, &resp);
         context.Check(ok2 && handler->download_and_apply_update_called,
                       "dispatch downloadAndApplyUpdate succeeds");
+    }
+
+    // 13. SetSettingsRoute
+    {
+        BridgeErrorDto err;
+        CommandResponseDto resp;
+        bool ok = dispatcher.dispatch_web_message(
+            R"({"type":"setSettingsRoute","version":1,"commandId":"cmd_13","payload":{"route":"history"}})",
+            &err, &resp);
+        context.Check(ok && handler->set_settings_route_called &&
+                          handler->set_settings_route_val == "history",
+                      "dispatch setSettingsRoute succeeds with route payload");
     }
 }
 
@@ -3940,7 +3962,9 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                 low_memory_ = low_memory;
             }
             void navigate(std::wstring_view /*url*/) override {}
-            void post_web_message_json(std::string_view /*json*/) override {}
+            void post_web_message_json(std::string_view json) override {
+                posted_messages_.emplace_back(json);
+            }
             void execute_script(std::wstring_view /*script*/) override {}
             void set_message_callback(
                 nfm::host::webview::WebMessageReceivedCallback /*callback*/) override {}
@@ -3980,6 +4004,7 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             bool visible_{false};
             bool low_memory_{false};
             nfm::host::webview::NavigationCompletedCallback nav_cb_;
+            mutable std::vector<std::string> posted_messages_;
         };
 
         const auto temp_dir = std::filesystem::temp_directory_path() /
@@ -4050,18 +4075,53 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                           !host.is_settings_loading(),
                       "reopening within 60 s cancels timer and reveals warm controller instantly");
 
-        // Close again and let full 60 s elapse -> WebView controller is reclaimed.
+        // Simulate user sizing General, switching to Traffic History, sizing it taller, closing,
+        // and waiting 60 s for WebView reclamation.
+        host.on_set_settings_route("general");
+        host.on_resize_settings_window(376);
+        host.on_set_settings_route("history");
+        host.on_resize_settings_window(560);
         host.on_hide_monitor();
         host.on_surface_clock_tick(std::chrono::milliseconds{60'000});
         context.Check(!host.has_settings_webview(),
                       "settings WebView is reclaimed after 60 s idle grace period");
 
-        // Reopening after reclamation creates a fresh controller and enters loading state again.
-        host.on_open_settings("general");
+        // Reopening via tray/panel default route ("") after reclamation preserves both the last
+        // closed tab ("history") and its height (560) across loading and post-navigation reveal.
+        host.on_tray_settings();
         context.Check(host.has_settings_webview() && created_count == 2 &&
                           host.is_settings_loading(),
                       "reopening after reclamation recreates settings WebView with loading UI");
+        context.Check(host.settings_active_route() == "history" &&
+                          host.settings_height_dip() == 560,
+                      "reopening after reclamation preserves last closed route and loading height");
+        if (last_webview != nullptr) {
+            last_webview->complete_navigation();
+        }
+        while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        bool posted_history_route = false;
+        if (last_webview != nullptr) {
+            for (const auto& posted : last_webview->posted_messages_) {
+                if (posted.find("\"type\":\"surfaceChanged\"") != std::string::npos &&
+                    posted.find("\"route\":\"history\"") != std::string::npos) {
+                    posted_history_route = true;
+                    break;
+                }
+            }
+        }
+        context.Check(posted_history_route,
+                      "post-reclaim navigation posts surfaceChanged with preserved history route");
 
+        // Explicit route switch before loading snaps to that route's cached height.
+        host.on_hide_monitor();
+        host.on_surface_clock_tick(std::chrono::milliseconds{60'000});
+        host.on_open_settings("general");
+        context.Check(host.settings_active_route() == "general" &&
+                          host.settings_height_dip() == 376,
+                      "explicit route open restores cached height for target tab");
         // Verify effective rasterization scale (e.g., 150% monitor DPI * 110% Windows Text Size
         // = 1.65) and work-area clamping govern settings window sizing.
         {

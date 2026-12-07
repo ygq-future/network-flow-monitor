@@ -38,6 +38,7 @@ enum class WebCommandType : std::uint8_t {
     HideMonitor,
     SetPin,
     OpenSettings,
+    SetSettingsRoute,
     RequestConfig,
     UpdateSetting,
     RetryCollector,

@@ -58,6 +58,22 @@ describe('SettingsCenter', () => {
     fireEvent.click(screen.getByRole('button', { name: /Traffic History/i }))
     expect(screen.getByText('Period')).toBeInTheDocument()
   })
+
+  it('syncs active tab changes to host via setSettingsRoute', () => {
+    const bridge = new MockBridge(false)
+    const spySend = vi.spyOn(bridge, 'sendCommand')
+    renderWithProviders(<SettingsCenter />, bridge)
+
+    spySend.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /^General$/i }))
+    expect(spySend).not.toHaveBeenCalledWith('setSettingsRoute', expect.anything())
+
+    fireEvent.click(screen.getByRole('button', { name: /Traffic History/i }))
+    expect(spySend).toHaveBeenCalledWith('setSettingsRoute', { route: 'history' })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Capsule$/i }))
+    expect(spySend).toHaveBeenCalledWith('setSettingsRoute', { route: 'capsule' })
+  })
   it('triggers updateSetting on control changes', () => {
     const bridge = new MockBridge(false)
     const spySend = vi.spyOn(bridge, 'sendCommand')

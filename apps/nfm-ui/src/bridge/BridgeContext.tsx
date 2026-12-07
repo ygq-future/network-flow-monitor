@@ -6,6 +6,7 @@ export interface BridgeContextValue {
   bridge: INativeBridge
   collectorStatus: CollectorStatusDto
   surface: SurfaceChangedDto
+  hasSurface: boolean
   config: AppConfigDto
 }
 
@@ -32,11 +33,16 @@ export interface BridgeProviderProps {
 export const BridgeProvider: React.FC<BridgeProviderProps> = ({ children, bridge = defaultBridge }) => {
   const [collectorStatus, setCollectorStatus] = useState<CollectorStatusDto>(defaultStatus)
   const [surface, setSurface] = useState<SurfaceChangedDto>(defaultSurface)
+  const [hasSurface, setHasSurface] = useState<boolean>(() => !bridge.isWebView2)
   const [config, setConfig] = useState<AppConfigDto>(defaultMockConfigChanged.config)
 
   useEffect(() => {
+    setHasSurface(!bridge.isWebView2)
     const unsubStatus = bridge.on<CollectorStatusDto>('collectorStatus', setCollectorStatus)
-    const unsubSurface = bridge.on<SurfaceChangedDto>('surfaceChanged', setSurface)
+    const unsubSurface = bridge.on<SurfaceChangedDto>('surfaceChanged', nextSurface => {
+      setSurface(nextSurface)
+      setHasSurface(true)
+    })
     const unsubConfig = bridge.on<ConfigChangedDto>('configChanged', data => {
       setConfig(data.config)
     })
@@ -54,9 +60,10 @@ export const BridgeProvider: React.FC<BridgeProviderProps> = ({ children, bridge
       bridge,
       collectorStatus,
       surface,
+      hasSurface,
       config,
     }),
-    [bridge, collectorStatus, surface, config],
+    [bridge, collectorStatus, surface, hasSurface, config],
   )
   return <BridgeContext.Provider value={value}>{children}</BridgeContext.Provider>
 }
@@ -81,6 +88,12 @@ export function useSurface(): SurfaceChangedDto {
   const context = useContext(BridgeContext)
   if (!context) throw new Error('useSurface must be used within a BridgeProvider')
   return context.surface
+}
+
+export function useHasSurface(): boolean {
+  const context = useContext(BridgeContext)
+  if (!context) throw new Error('useHasSurface must be used within a BridgeProvider')
+  return context.hasSurface
 }
 
 export function useAppConfig(): AppConfigDto {

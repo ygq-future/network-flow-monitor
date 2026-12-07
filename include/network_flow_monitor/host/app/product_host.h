@@ -19,6 +19,7 @@
 #include "network_flow_monitor/host/surface/settings_loading_surface.h"
 #include "network_flow_monitor/host/webview/webview_controller.h"
 
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <memory>
@@ -114,6 +115,7 @@ class ProductHost : public platform::IWindowEventListener,
     void on_hide_monitor() override;
     void on_set_pin(bool pinned) override;
     void on_open_settings(std::string_view route) override;
+    void on_set_settings_route(std::string_view route) override;
     void on_request_config() override;
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     void on_update_setting(std::string_view key, std::string_view value_json) override;
@@ -154,6 +156,12 @@ class ProductHost : public platform::IWindowEventListener,
     }
     [[nodiscard]] std::chrono::milliseconds settings_reclaim_remaining() const noexcept {
         return settings_reclaim_remaining_;
+    }
+    [[nodiscard]] const std::string& settings_active_route() const noexcept {
+        return settings_active_route_;
+    }
+    [[nodiscard]] int settings_height_dip() const noexcept {
+        return settings_height_dip_;
     }
     [[nodiscard]] bool is_settings_height_animating() const noexcept {
         return settings_height_anim_.is_active();
@@ -219,6 +227,7 @@ class ProductHost : public platform::IWindowEventListener,
     std::string settings_active_route_{"general"};
     int settings_height_dip_{260};
     surface::AnimatedFloat settings_height_anim_{260.0F};
+    std::array<int, 4> settings_route_heights_dip_{};
     bridge::SurfaceKind last_published_surface_{bridge::SurfaceKind::Capsule};
     coordinator::PresentationState last_applied_presentation_state_{
         coordinator::PresentationState::CapsuleVisible};

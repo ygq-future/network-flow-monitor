@@ -51,6 +51,7 @@ class IBridgeCommandHandler {
     virtual void on_hide_monitor() = 0;
     virtual void on_set_pin(bool pinned) = 0;
     virtual void on_open_settings(std::string_view route) = 0;
+    virtual void on_set_settings_route(std::string_view /*route*/) {}
     virtual void on_request_config() = 0;
     virtual void on_update_setting(std::string_view key, std::string_view value_json) = 0;
     virtual void on_retry_collector() = 0;

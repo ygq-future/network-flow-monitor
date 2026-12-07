@@ -857,3 +857,15 @@ Product Host and frontend implementation remain Ticket 01 work.
   - `TrafficHistoryPanel` 在视图切换、下钻与面包屑返回时统一应用视图默认排序（「按应用总榜」及周期内应用列表默认按总流量倒序，时间序列视图默认按周期倒序），前端聚合辅助函数同步对 `.bak` 条目去重并按自然日去重计数。
 - **测试 (`tests/process_tests.cpp`, `tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`)**：
   - 新增 `CheckBackupExecutableCanonicalization`、`TestBackupVariantsCollapseInRecordAndReload`、`.bak` 排除过滤与前端 `SettingsCenter.test.tsx` 总流量倒序回归/返回恢复及 `.bak` 聚合单测。
+
+## 第六十五轮 设置窗口加载态与目标页高度/路由一致恢复 — complete
+
+- **问题根因 (`product_host.cpp`, `SettingsCenter.tsx`, `BridgeContext.tsx`, `App.tsx`)**：
+  - 用户在设置窗口内点击标签页（如切换至「流量统计」）时仅更新了 React 局部状态 `activeTab`，未将当前路由同步回宿主，导致 `ProductHost::settings_active_route_` 停留在旧路由（如 `"general"`），而 `resizeSettingsWindow` 却把 `settings_height_dip_` 更新为了最后所在标签页的高度；同时监控面板齿轮按钮 `SurfaceInteractionAction::OpenSettings` 直接传 `"general"`，也会在未通过托盘入口时覆盖上次浏览路由；
+  - 60 秒空闲回收 `reclaim_settings_webview()` 销毁 WebView2 后再次打开时，原生加载骨架按 `settings_height_dip_` 保持最后关闭页面高度，但 WebView2 冷启动首帧在 `surfaceChanged` 到达前以默认 `'general'` 挂载并触发一次通用页高度上报，随后宿主又下发旧的 `settings_active_route_`（`"general"`），造成加载高度与最终落页不一致。
+- **修复 (`bridge_types.*`, `native_bridge.h`, `bridge_dispatcher.cpp`, `product_host.*`, `bridgeTypes.ts`, `nativeBridge.ts`, `BridgeContext.tsx`, `App.tsx`, `SettingsCenter.tsx`)**：
+  - 新增白名单桥接命令 `setSettingsRoute`（`WebCommandType::SetSettingsRoute`），`SettingsCenter` 切换标签页时实时同步当前路由至 `ProductHost`；`ProductHost` 规范化 4 个标准设置路由并按路由缓存最后一次实测高度 `settings_route_heights_dip_`，监控面板齿轮按钮统一经 `on_open_settings("")` 恢复上次退出页面，而显式指定路由打开（如托盘右键「流量统计」）在加载/隐藏态下立即回填对应路由的缓存高度；
+  - `BridgeContext` 新增 `hasSurface` 状态门控（在真实 WebView2 环境中等待首帧 `surfaceChanged` 到达后才挂载 `SettingsCenter` 并允许上报 `resizeSettingsWindow`，非 WebView2/测试环境保持即时渲染），`ProductHost::on_request_config` 无条件为 `settings_bridge_` 补推流量历史数据，彻底消除冷启动竞态与通用页高度闪回。
+- **测试 (`tests/host_tests.cpp`, `apps/nfm-ui/src/test/SettingsCenter.test.tsx`, `apps/nfm-ui/src/test/ProductSurface.test.tsx`)**：
+  - C++ `host_tests.cpp` 新增 `SetSettingsRoute` 协议编解码/分发测试，以及切换至 `history` 并调高尺寸 -> 关闭 -> 等待 60 秒回收 -> 重开恢复 `history` 路由、加载高度与 `surfaceChanged` 载荷及显式路由切回缓存高度的回归测试；
+  - 前端新增 `setSettingsRoute` 同步单测与 WebView2 模式下首帧 `surfaceChanged` 到达前不挂载 `SettingsCenter`、不上报 `resizeSettingsWindow` 的冷启动单测。

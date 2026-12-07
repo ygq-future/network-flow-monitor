@@ -15,7 +15,7 @@ import {
   AppWindow,
   BarChart3,
 } from 'lucide-react'
-import { useBridge } from '../../bridge/BridgeContext'
+import { useBridge, useHasSurface } from '../../bridge/BridgeContext'
 import {
   AppConfigDto,
   ConfigSchemaDto,
@@ -50,7 +50,7 @@ export interface SettingsCenterProps {
   onStartDrag?: () => void
 }
 
-function normalizeSettingsTab(tab: LegacySettingsTab): SettingsTab {
+export function normalizeSettingsTab(tab: LegacySettingsTab): SettingsTab {
   if (tab === 'capsule' || tab === 'monitor') return 'capsule'
   if (tab === 'taskbar') return 'taskbar'
   if (tab === 'history') return 'history'
@@ -117,6 +117,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
   const { t, setLocale } = useTranslation()
   const { setTheme } = useTheme()
   const bridge = useBridge()
+  const hasSurface = useHasSurface()
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => normalizeSettingsTab(initialTab))
   const [config, setConfig] = useState<AppConfigDto>(defaultMockConfigChanged.config)
@@ -250,6 +251,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
         scheduleWorkAreaClampCheck()
       }
 
+      if (bridge.isWebView2 && !hasSurface) {
+        return
+      }
       if (lastReportedHeightRef.current !== desiredHeightDip) {
         lastReportedHeightRef.current = desiredHeightDip
         bridge.sendCommand('resizeSettingsWindow', { heightDip: desiredHeightDip })
@@ -298,6 +302,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
   }, [
     activeTab,
     bridge,
+    hasSurface,
     config,
     updateStatus.state,
     updateStatus.errorMessage,
@@ -388,6 +393,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                 key={tab.id}
                 type="button"
                 onClick={() => {
+                  if (tab.id !== activeTab) {
+                    bridge.sendCommand('setSettingsRoute', { route: tab.id })
+                  }
                   setActiveTab(tab.id)
                   setShowExclusionPanel(false)
                   setSelectedConnectedAppId(null)

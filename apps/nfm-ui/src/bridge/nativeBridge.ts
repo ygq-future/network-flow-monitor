@@ -321,6 +321,17 @@ export class MockBridge extends NativeBridge {
         route: route || this.currentSurface.route || 'general',
       }
       setTimeout(() => this.emit('surfaceChanged', this.currentSurface), 0)
+    } else if (type === 'setSettingsRoute') {
+      const route =
+        payload && typeof payload === 'object' && 'route' in payload && typeof payload.route === 'string'
+          ? payload.route
+          : undefined
+      if (route) {
+        this.currentSurface = {
+          ...this.currentSurface,
+          route,
+        }
+      }
     } else if (type === 'setPin' && payload && typeof payload === 'object' && 'pinned' in payload) {
       const pinned = Boolean(payload.pinned)
       this.currentSurface = { ...this.currentSurface, surface: 'panel', pinned }

@@ -32,4 +32,26 @@ describe('ProductSurface', () => {
     act(() => bridge.emit('surfaceChanged', { surface: 'tray', pinned: false, dockSide: 'right' }))
     expect(screen.queryByText('General')).not.toBeInTheDocument()
   })
+
+  it('waits for initial surfaceChanged in WebView2 mode before mounting SettingsCenter or resizing', () => {
+    const bridge = new MockBridge(false)
+    Object.defineProperty(bridge, 'isWebView2', { value: true })
+    const sentCommands: string[] = []
+    const origSend = bridge.sendCommand.bind(bridge)
+    bridge.sendCommand = ((type, payload, commandId) => {
+      sentCommands.push(type)
+      origSend(type, payload, commandId)
+    }) as typeof bridge.sendCommand
+
+    renderSurface(bridge)
+    expect(screen.queryByRole('button', { name: /Traffic History/i })).not.toBeInTheDocument()
+    expect(sentCommands).not.toContain('resizeSettingsWindow')
+
+    act(() =>
+      bridge.emit('surfaceChanged', { surface: 'settings', pinned: false, dockSide: 'right', route: 'history' }),
+    )
+    expect(screen.getByRole('button', { name: /Traffic History/i })).toBeInTheDocument()
+    expect(screen.getByText('Period')).toBeInTheDocument()
+    expect(sentCommands).toContain('resizeSettingsWindow')
+  })
 })

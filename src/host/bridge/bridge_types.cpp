@@ -12,6 +12,8 @@ std::string_view to_string(WebCommandType type) noexcept {
         return "setPin";
     case WebCommandType::OpenSettings:
         return "openSettings";
+    case WebCommandType::SetSettingsRoute:
+        return "setSettingsRoute";
     case WebCommandType::RequestConfig:
         return "requestConfig";
     case WebCommandType::UpdateSetting:
@@ -66,6 +68,9 @@ WebCommandType parse_web_command_type(std::string_view name) noexcept {
     }
     if (name == "openSettings") {
         return WebCommandType::OpenSettings;
+    }
+    if (name == "setSettingsRoute") {
+        return WebCommandType::SetSettingsRoute;
     }
     if (name == "requestConfig") {
         return WebCommandType::RequestConfig;

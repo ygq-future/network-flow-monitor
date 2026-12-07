@@ -826,3 +826,12 @@ Product Host and frontend implementation remain Ticket 01 work.
   - `TaskbarSpeedWindow` 新增 `set_collector_connected(bool)` 与单元/提示框 `warning` 标记，断连时将任务栏网速栏与悬浮提示框中的上传/下载速率以高对比度黄色/琥珀警告色渲染为 `N/A`（保持 74 DIP 栏宽与硬件指标正常样式，恢复连接后自动复原）。
 - **测试 (`tests/host_tests.cpp`)**：
   - 新增 `CheckCollectorStatusConnectionPredicate`、`TestCollectorDisconnectedShowsWarningNa` 及 `NativeMonitorSurface` 断连胶囊渲染断言，覆盖 `build_display_columns`、`build_tooltip_rows`、浅/深色任务栏与悬浮提示绘制、连接恢复以及无头 Direct2D 异常胶囊渲染。
+
+## 第六十二轮 原生监控面板应用名称字体圆润度与字重增强 — complete
+
+- **根因分析 (`native_monitor_surface.cpp`)**：
+  - `app_name_format_` 原先采用 `11.0F` DIP 与 `DWRITE_FONT_WEIGHT_MEDIUM`（500），中文字符由 `Segoe UI Variable Text` 回退至仅含 `290/400/700` 字重的 `Microsoft YaHei UI` 时被向下匹配为 `400 Regular`，叠加 `CreateMonitorRenderingParams` 默认 `DWRITE_RENDERING_MODE_DEFAULT` ClearType 网格吸附与 `0.5` 对比度，使中英文应用名称显得偏细、笔画边缘生硬。
+- **修复 (`native_monitor_surface.cpp`, `tests/host_tests.cpp`)**：
+  - `ensure_factories` 探测系统内置 `Noto Sans SC` 可变中文字体并构建 `IDWriteFontFallback`（覆盖 CJK 区间并串联系统回退），配合 `Segoe UI Variable Text` 使中英文应用名称均支持连续可变字重；
+  - 将 `app_name_format_` 提升至 `12.0F` DIP 与 `560.0F`（无 `Noto Sans SC` 时 `550.0F`）并采用 `palette.primary_text` 渲染，同步微调面板标题（`12.5F` / `620.0F`）与状态提示（`11.5F` / `540.0F`）层级；
+  - `ensure_rendering_params` 与 `draw_panel` 统一采用 `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE` + `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC`（`gamma = 1.5F`、`enhancedContrast = 0.95F`），消除动画/静止切换跳变与亚像素彩边，同时在深浅色主题下保持笔画饱满圆润。

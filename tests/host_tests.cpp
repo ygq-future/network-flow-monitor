@@ -3656,7 +3656,7 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
         });
         context.Check(
             surface.render_if_needed(true),
-            "NativeMonitorSurface paints settled ClearType panel via UpdateLayeredWindow");
+            "NativeMonitorSurface paints settled antialiased panel via UpdateLayeredWindow");
         surface.set_config(render_cfg, SurfacePresentationOptions{
                                            .dark_mode = false,
                                            .chinese_locale = false,

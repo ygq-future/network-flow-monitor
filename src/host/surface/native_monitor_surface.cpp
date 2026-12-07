@@ -131,6 +131,7 @@ struct NativeMonitorSurface::Impl {
     ComPtr<ID2D1Factory> d2d_factory_;
     ComPtr<IDWriteFactory> dwrite_factory_;
     ComPtr<IDWriteFactory6> dwrite_factory6_;
+    ComPtr<IDWriteFontFallback> ui_font_fallback_;
     ComPtr<IDWriteRenderingParams> text_rendering_params_;
     ComPtr<ID2D1DCRenderTarget> render_target_;
     ComPtr<ID2D1SolidColorBrush> solid_brush_;
@@ -154,9 +155,8 @@ struct NativeMonitorSurface::Impl {
     int surface_width_px_{0};
     int surface_height_px_{0};
     std::uint32_t dpi_{96};
-    HMONITOR text_params_monitor_{nullptr};
     bool has_segoe_variable_text_{false};
-    bool cleartype_enabled_{true};
+    bool has_noto_sans_sc_{false};
     bool fonts_for_chinese_{false};
     bool fonts_created_{false};
     Impl() = default;
@@ -211,6 +211,36 @@ struct NativeMonitorSurface::Impl {
                                                         &family_exists))) {
                     has_segoe_variable_text_ = (family_exists != FALSE);
                 }
+                family_index = 0U;
+                family_exists = FALSE;
+                if (SUCCEEDED(sys_fonts->FindFamilyName(L"Noto Sans SC", &family_index,
+                                                        &family_exists))) {
+                    has_noto_sans_sc_ = (family_exists != FALSE);
+                }
+            }
+            if (dwrite_factory6_.Get() != nullptr && has_noto_sans_sc_) {
+                ComPtr<IDWriteFontFallbackBuilder> fb_builder;
+                ComPtr<IDWriteFontFallback> sys_fallback;
+                if (SUCCEEDED(dwrite_factory6_->CreateFontFallbackBuilder(&fb_builder)) &&
+                    fb_builder.Get() != nullptr &&
+                    SUCCEEDED(dwrite_factory6_->GetSystemFontFallback(&sys_fallback)) &&
+                    sys_fallback.Get() != nullptr) {
+                    constexpr std::array<DWRITE_UNICODE_RANGE, 6> kCjkRanges = {{
+                        {.first = 0x2E80U, .last = 0x2EFFU},
+                        {.first = 0x3000U, .last = 0x303FU},
+                        {.first = 0x3400U, .last = 0x4DBFU},
+                        {.first = 0x4E00U, .last = 0x9FFFU},
+                        {.first = 0xF900U, .last = 0xFAFFU},
+                        {.first = 0xFF00U, .last = 0xFFEFU},
+                    }};
+                    std::array<const wchar_t*, 1> cjk_families = {L"Noto Sans SC"};
+                    if (SUCCEEDED(fb_builder->AddMapping(
+                            kCjkRanges.data(), static_cast<UINT32>(kCjkRanges.size()),
+                            cjk_families.data(), static_cast<UINT32>(cjk_families.size()))) &&
+                        SUCCEEDED(fb_builder->AddMappings(sys_fallback.Get()))) {
+                        static_cast<void>(fb_builder->CreateFontFallback(&ui_font_fallback_));
+                    }
+                }
             }
         }
         if (round_stroke_style_.Get() == nullptr && d2d_factory_.Get() != nullptr) {
@@ -234,30 +264,18 @@ struct NativeMonitorSurface::Impl {
     }
 
     void ensure_rendering_params() {
-        if (dwrite_factory_.Get() == nullptr) {
+        if (dwrite_factory_.Get() == nullptr || text_rendering_params_.Get() != nullptr) {
             return;
         }
-        HMONITOR monitor = (hwnd_ != nullptr)
-                               ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)
-                               : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-        if (text_rendering_params_.Get() != nullptr && text_params_monitor_ == monitor) {
-            return;
-        }
-        text_params_monitor_ = monitor;
-        text_rendering_params_.Reset();
-        cleartype_enabled_ = true;
-
-        ComPtr<IDWriteRenderingParams> monitor_params;
-        if (SUCCEEDED(dwrite_factory_->CreateMonitorRenderingParams(monitor, &monitor_params)) &&
-            monitor_params.Get() != nullptr) {
-            cleartype_enabled_ = (monitor_params->GetClearTypeLevel() > 0.0F);
-            text_rendering_params_ = std::move(monitor_params);
+        // Use 2D symmetric grayscale antialiasing with slight stem darkening so curved Latin
+        // and CJK strokes stay smooth, rounded, and balanced in both dark and light themes.
+        if (SUCCEEDED(dwrite_factory_->CreateCustomRenderingParams(
+                1.5F, 0.95F, 0.0F, DWRITE_PIXEL_GEOMETRY_FLAT,
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &text_rendering_params_)) &&
+            text_rendering_params_.Get() != nullptr) {
             return;
         }
         static_cast<void>(dwrite_factory_->CreateRenderingParams(&text_rendering_params_));
-        if (text_rendering_params_.Get() != nullptr) {
-            cleartype_enabled_ = (text_rendering_params_->GetClearTypeLevel() > 0.0F);
-        }
     }
 
     bool ensure_render_target() {
@@ -301,14 +319,15 @@ struct NativeMonitorSurface::Impl {
         const wchar_t* locale = chinese_locale ? L"zh-CN" : L"en-US";
         const wchar_t* mono_font = L"Cascadia Mono";
 
-        auto make_format = [this](const wchar_t* family, DWRITE_FONT_WEIGHT weight, float size_dip,
-                                  const wchar_t* loc, DWRITE_TEXT_ALIGNMENT align, bool ellipsis,
+        auto make_format = [this](const wchar_t* family, DWRITE_FONT_WEIGHT weight,
+                                  float variable_weight, float size_dip, const wchar_t* loc,
+                                  DWRITE_TEXT_ALIGNMENT align, bool ellipsis,
                                   bool prefer_variable_ui, ComPtr<IDWriteTextFormat>& out) {
             out.Reset();
             if (prefer_variable_ui && dwrite_factory6_.Get() != nullptr &&
                 has_segoe_variable_text_) {
                 const std::array<DWRITE_FONT_AXIS_VALUE, 2> axes = {{
-                    {.axisTag = DWRITE_FONT_AXIS_TAG_WEIGHT, .value = static_cast<float>(weight)},
+                    {.axisTag = DWRITE_FONT_AXIS_TAG_WEIGHT, .value = variable_weight},
                     {.axisTag = DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, .value = size_dip},
                 }};
                 ComPtr<IDWriteTextFormat3> var_format;
@@ -316,6 +335,9 @@ struct NativeMonitorSurface::Impl {
                         L"Segoe UI Variable Text", nullptr, axes.data(),
                         static_cast<UINT32>(axes.size()), size_dip, loc, &var_format)) &&
                     var_format.Get() != nullptr) {
+                    if (ui_font_fallback_.Get() != nullptr) {
+                        static_cast<void>(var_format->SetFontFallback(ui_font_fallback_.Get()));
+                    }
                     static_cast<void>(var_format.As(&out));
                 }
             }
@@ -344,20 +366,21 @@ struct NativeMonitorSurface::Impl {
             }
         };
 
-        make_format(ui_font, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0F, locale,
+        const float app_name_variable_weight = has_noto_sans_sc_ ? 560.0F : 550.0F;
+        make_format(ui_font, DWRITE_FONT_WEIGHT_SEMI_BOLD, 620.0F, 12.5F, locale,
                     DWRITE_TEXT_ALIGNMENT_LEADING, true, true, title_format_);
-        make_format(ui_font, DWRITE_FONT_WEIGHT_MEDIUM, 11.0F, locale,
+        make_format(ui_font, DWRITE_FONT_WEIGHT_MEDIUM, app_name_variable_weight, 12.0F, locale,
                     DWRITE_TEXT_ALIGNMENT_LEADING, true, true, app_name_format_);
-        make_format(ui_font, DWRITE_FONT_WEIGHT_MEDIUM, 11.0F, locale, DWRITE_TEXT_ALIGNMENT_CENTER,
-                    true, true, status_format_);
-        make_format(ui_font, DWRITE_FONT_WEIGHT_BOLD, 9.0F, locale, DWRITE_TEXT_ALIGNMENT_CENTER,
-                    false, true, initial_format_);
+        make_format(ui_font, DWRITE_FONT_WEIGHT_MEDIUM, 540.0F, 11.5F, locale,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, true, true, status_format_);
+        make_format(ui_font, DWRITE_FONT_WEIGHT_BOLD, 700.0F, 9.5F, locale,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, false, true, initial_format_);
 
-        make_format(mono_font, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0F, L"en-US",
+        make_format(mono_font, DWRITE_FONT_WEIGHT_SEMI_BOLD, 600.0F, 11.0F, L"en-US",
                     DWRITE_TEXT_ALIGNMENT_TRAILING, false, false, mono_bold_format_);
-        make_format(mono_font, DWRITE_FONT_WEIGHT_MEDIUM, 11.0F, L"en-US",
+        make_format(mono_font, DWRITE_FONT_WEIGHT_MEDIUM, 500.0F, 11.0F, L"en-US",
                     DWRITE_TEXT_ALIGNMENT_TRAILING, false, false, mono_medium_format_);
-        make_format(mono_font, DWRITE_FONT_WEIGHT_NORMAL, 11.0F, L"en-US",
+        make_format(mono_font, DWRITE_FONT_WEIGHT_NORMAL, 400.0F, 11.0F, L"en-US",
                     DWRITE_TEXT_ALIGNMENT_TRAILING, false, false, mono_regular_format_);
         return title_format_.Get() != nullptr && app_name_format_.Get() != nullptr &&
                mono_bold_format_.Get() != nullptr;
@@ -718,9 +741,6 @@ struct NativeMonitorSurface::Impl {
 
         ComPtr<ID2D1Layer> opacity_layer;
         const bool use_opacity_layer = (panel.opacity < 0.995F);
-        const bool is_unscaled = (std::fabs(panel.scale_x - 1.0F) < 0.001F) &&
-                                 (std::fabs(panel.scale_y - 1.0F) < 0.001F);
-        const bool use_cleartype = !use_opacity_layer && is_unscaled && cleartype_enabled_;
         if (use_opacity_layer && SUCCEEDED(render_target_->CreateLayer(&opacity_layer)) &&
             opacity_layer.Get() != nullptr) {
             render_target_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
@@ -739,13 +759,8 @@ struct NativeMonitorSurface::Impl {
 
         solid_brush_->SetColor(palette.panel_bg);
         render_target_->FillRoundedRectangle(card_rr, solid_brush_.Get());
-        if (use_cleartype) {
-            render_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-            render_target_->SetTextRenderingParams(text_rendering_params_.Get());
-        } else {
-            render_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            render_target_->SetTextRenderingParams(nullptr);
-        }
+        render_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        render_target_->SetTextRenderingParams(text_rendering_params_.Get());
 
         ComPtr<ID2D1RoundedRectangleGeometry> card_clip_geom;
         ComPtr<ID2D1Layer> card_clip_layer;
@@ -754,13 +769,8 @@ struct NativeMonitorSurface::Impl {
             SUCCEEDED(d2d_factory_->CreateRoundedRectangleGeometry(card_rr, &card_clip_geom)) &&
             SUCCEEDED(render_target_->CreateLayer(&card_clip_layer)) &&
             card_clip_layer.Get() != nullptr) {
-            const D2D1_LAYER_OPTIONS clip_layer_options =
-                use_cleartype ? D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE
-                              : D2D1_LAYER_OPTIONS_NONE;
             render_target_->PushLayer(
-                D2D1::LayerParameters(to_d2d_rect(card_rect), card_clip_geom.Get(),
-                                      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
-                                      1.0F, nullptr, clip_layer_options),
+                D2D1::LayerParameters(to_d2d_rect(card_rect), card_clip_geom.Get()),
                 card_clip_layer.Get());
             pushed_card_clip = true;
         }
@@ -951,7 +961,7 @@ struct NativeMonitorSurface::Impl {
                     const float name_left = icon_rect.right() + 8.0F;
                     const float name_width = std::max(0.0F, down_col_left - name_left - 4.0F);
 
-                    D2D1_COLOR_F name_c = palette.secondary_text;
+                    D2D1_COLOR_F name_c = palette.primary_text;
                     name_c.a *= alpha;
                     draw_text_line(row.display_name, app_name_format_.Get(),
                                    DipRect{.left = name_left,
@@ -1104,7 +1114,6 @@ bool NativeMonitorSurface::attach(HWND hwnd) {
 void NativeMonitorSurface::detach() noexcept {
     if (impl_) {
         impl_->hwnd_ = nullptr;
-        impl_->text_params_monitor_ = nullptr;
         impl_->text_rendering_params_.Reset();
         impl_->d2d_icon_bitmaps_.clear();
         impl_->solid_brush_.Reset();

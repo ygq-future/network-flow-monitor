@@ -53,6 +53,7 @@ struct SurfaceVisibilityState {
 struct CapsuleFrame {
     bool visible{true};
     bool connected{false};
+    bool warning{false};
     bool show_border{false};
     bool right_dock{true};
     DipRect hit_rect{};
@@ -88,6 +89,7 @@ struct PanelFrame {
     bool visible{false};
     bool pinned{false};
     bool connected{false};
+    bool warning{false};
     bool warming_up{false};
     bool right_dock{true};
     DipRect rect{};
@@ -196,6 +198,7 @@ class MonitorSurfaceModel {
 
     [[nodiscard]] SurfaceHitLayout compute_hit_layout(DipSize surface_size) const noexcept;
     [[nodiscard]] bool is_collector_connected() const noexcept;
+    [[nodiscard]] bool is_collector_warning() const noexcept;
     [[nodiscard]] float compute_target_panel_height_dip() const noexcept;
     [[nodiscard]] float capsule_scale_x_for(float panel_height) const noexcept;
     [[nodiscard]] float capsule_scale_y_for(float panel_height) const noexcept;
@@ -212,7 +215,7 @@ class MonitorSurfaceModel {
 
     bridge::TrafficTickDto latest_tick_{};
     std::optional<bridge::RankingSnapshotDto> latest_ranking_;
-    bridge::CollectorStatusDto latest_status_{.etw_session_active = false, .state = "Stopped"};
+    std::optional<bridge::CollectorStatusDto> latest_status_;
 
     double capsule_peak_ceiling_{10.0 * 1024.0 * 1024.0};
     double smoothed_download_{0.0};

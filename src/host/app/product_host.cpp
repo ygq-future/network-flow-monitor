@@ -332,37 +332,7 @@ bool ProductHost::initialize() {
                 window_->post_ui_task([this, status_ptr]() noexcept {
                     try {
                         if (status_ptr) {
-                            latest_collector_status_ = *status_ptr;
-                            if (!status_ptr->last_error.empty() &&
-                                status_ptr->last_error != last_logged_collector_error_) {
-                                last_logged_collector_error_ = status_ptr->last_error;
-                                write_diagnostic_log(config::LogLevel::Error,
-                                                     "Collector error: " + status_ptr->last_error);
-                            } else if (status_ptr->last_error.empty()) {
-                                last_logged_collector_error_.clear();
-                            }
-                            if (status_ptr->dropped_packets > last_logged_dropped_packets_) {
-                                const auto delta =
-                                    status_ptr->dropped_packets - last_logged_dropped_packets_;
-                                last_logged_dropped_packets_ = status_ptr->dropped_packets;
-                                write_diagnostic_log(
-                                    config::LogLevel::Info,
-                                    "ETW packet drop detected (delta=" + std::to_string(delta) +
-                                        ", total_dropped=" +
-                                        std::to_string(status_ptr->dropped_packets) + ")");
-                            }
-                            if (native_surface_) {
-                                native_surface_->on_collector_status(*status_ptr);
-                                sync_native_surface_height();
-                                static_cast<void>(native_surface_->render_if_needed());
-                            }
-                            if (taskbar_speed_window_) {
-                                taskbar_speed_window_->set_collector_connected(
-                                    bridge::is_collector_status_connected(*status_ptr));
-                            }
-                            broadcast_to_all_bridges([&status_ptr](bridge::INativeBridge& b) {
-                                b.post_collector_status(*status_ptr);
-                            });
+                            apply_collector_status(*status_ptr);
                         }
                     } catch (...) {
                     }
@@ -1490,6 +1460,19 @@ void ProductHost::evaluate_data_liveness() {
                     std::string{lifecycle::to_string(info.state)} +
                     ", pid=" + std::to_string(info.process_id) + ", error=" +
                     (info.error_message.empty() ? std::string{"none"} : info.error_message) + ")");
+            if (!latest_collector_status_.has_value()) {
+                apply_collector_status(bridge::CollectorStatusDto{
+                    .monotonic_ms = static_cast<std::uint64_t>(GetTickCount64()),
+                    .etw_session_active = false,
+                    .dropped_packets = 0U,
+                    .active_pids = 0U,
+                    .state = std::string{lifecycle::to_string(info.state)},
+                    .process_id = info.process_id,
+                    .instance_id = info.instance_id,
+                    .is_elevated = false,
+                    .last_error = info.error_message,
+                });
+            }
             break;
         }
         case lifecycle::DataLivenessAction::CollectorRestartRequested:
@@ -1805,7 +1788,7 @@ void ProductHost::apply_taskbar_monitor_config() {
     if (!taskbar_speed_window_) {
         return;
     }
-    taskbar_speed_window_->set_collector_connected(is_collector_connected());
+    taskbar_speed_window_->set_collector_connected(!is_collector_warning());
     taskbar_speed_window_->update_config(current_config_.display, current_config_.appearance.theme,
                                          current_config_.appearance.language);
     if (config::IsTaskbarMonitorActive(current_config_.display) && telemetry_sampler_) {
@@ -1813,9 +1796,36 @@ void ProductHost::apply_taskbar_monitor_config() {
     }
 }
 
-bool ProductHost::is_collector_connected() const noexcept {
+void ProductHost::apply_collector_status(const bridge::CollectorStatusDto& status) {
+    latest_collector_status_ = status;
+    if (!status.last_error.empty() && status.last_error != last_logged_collector_error_) {
+        last_logged_collector_error_ = status.last_error;
+        write_diagnostic_log(config::LogLevel::Error, "Collector error: " + status.last_error);
+    } else if (status.last_error.empty()) {
+        last_logged_collector_error_.clear();
+    }
+    if (status.dropped_packets > last_logged_dropped_packets_) {
+        const auto delta = status.dropped_packets - last_logged_dropped_packets_;
+        last_logged_dropped_packets_ = status.dropped_packets;
+        write_diagnostic_log(config::LogLevel::Info,
+                             "ETW packet drop detected (delta=" + std::to_string(delta) +
+                                 ", total_dropped=" + std::to_string(status.dropped_packets) + ")");
+    }
+    if (native_surface_) {
+        native_surface_->on_collector_status(status);
+        sync_native_surface_height();
+        static_cast<void>(native_surface_->render_if_needed());
+    }
+    if (taskbar_speed_window_) {
+        taskbar_speed_window_->set_collector_connected(!is_collector_warning());
+    }
+    broadcast_to_all_bridges(
+        [&status](bridge::INativeBridge& b) { b.post_collector_status(status); });
+}
+
+bool ProductHost::is_collector_warning() const noexcept {
     return latest_collector_status_.has_value() &&
-           bridge::is_collector_status_connected(*latest_collector_status_);
+           !bridge::is_collector_status_connected(*latest_collector_status_);
 }
 
 platform::ContextMenuOptions ProductHost::build_context_menu_options(

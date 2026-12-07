@@ -461,6 +461,7 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
 
     const bool right_dock = (surface_.dock_side == config::DockSide::Right);
     const bool connected = is_collector_connected();
+    const bool warning = is_collector_warning();
     const float p_height = panel_height_dip_.value();
     const SurfaceHitLayout layout =
         compute_hit_layout(DipSize{.width = safe_canvas_w, .height = p_height});
@@ -480,6 +481,7 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
         .visible = (surface_.presentation != coordinator::PresentationState::TrayOnly) &&
                    (capsule_opacity_.value() > 0.005F),
         .connected = connected,
+        .warning = warning,
         .show_border = config_.floating.show_capsule_border,
         .right_dock = right_dock,
         .hit_rect = layout.capsule_hit_rect,
@@ -510,8 +512,10 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
     const bool warming_up =
         connected && latest_ranking_.has_value() && latest_ranking_->status == "WarmingUp";
     std::wstring status_text;
-    if (!connected) {
+    if (warning) {
         status_text = options_.chinese_locale ? L"已断开" : L"Disconnected";
+    } else if (!connected) {
+        status_text = options_.chinese_locale ? L"正在启动..." : L"Starting...";
     } else if (rows_.empty()) {
         if (warming_up) {
             status_text = options_.chinese_locale ? L"正在预热采集..." : L"Warming up...";
@@ -525,6 +529,7 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
         .visible = panel_mounted_ && (panel_opacity_.value() > 0.005F),
         .pinned = surface_.pinned,
         .connected = connected,
+        .warning = warning,
         .warming_up = warming_up,
         .right_dock = right_dock,
         .rect = layout.panel_rect,
@@ -571,7 +576,11 @@ MonitorSurfaceFrame MonitorSurfaceModel::build_frame(DipSize canvas_size) const 
 }
 
 bool MonitorSurfaceModel::is_collector_connected() const noexcept {
-    return bridge::is_collector_status_connected(latest_status_);
+    return latest_status_.has_value() && bridge::is_collector_status_connected(*latest_status_);
+}
+
+bool MonitorSurfaceModel::is_collector_warning() const noexcept {
+    return latest_status_.has_value() && !bridge::is_collector_status_connected(*latest_status_);
 }
 
 float MonitorSurfaceModel::compute_target_panel_height_dip() const noexcept {

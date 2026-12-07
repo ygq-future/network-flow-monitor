@@ -158,6 +158,7 @@ class ProductHost : public platform::IWindowEventListener,
     [[nodiscard]] bool is_settings_height_animating() const noexcept {
         return settings_height_anim_.is_active();
     }
+    [[nodiscard]] bool is_collector_warning() const noexcept;
     [[nodiscard]] std::optional<SettingsWindowBoundsPx> current_settings_window_bounds_px()
         const noexcept;
     static constexpr std::chrono::milliseconds kSettingsWebViewReclaimGracePeriod{60'000};
@@ -185,7 +186,7 @@ class ProductHost : public platform::IWindowEventListener,
     void sync_settings_loading_options() noexcept;
     void apply_taskbar_monitor_config();
     void broadcast_to_all_bridges(const std::function<void(bridge::INativeBridge&)>& fn);
-    [[nodiscard]] bool is_collector_connected() const noexcept;
+    void apply_collector_status(const bridge::CollectorStatusDto& status);
     [[nodiscard]] bool resolve_dark_mode() const noexcept;
     [[nodiscard]] std::optional<surface::ClientPointPx> screen_to_client_px(
         surface::ScreenPoint point) const noexcept;

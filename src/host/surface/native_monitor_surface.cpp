@@ -630,10 +630,10 @@ struct NativeMonitorSurface::Impl {
         }
 
         const D2D1_ROUNDED_RECT outer = to_rounded_rect(cap.visual_rect, cap.rounding_dip);
-        solid_brush_->SetColor(cap.connected ? palette.capsule_bg : palette.capsule_warning_bg);
+        solid_brush_->SetColor(cap.warning ? palette.capsule_warning_bg : palette.capsule_bg);
         render_target_->FillRoundedRectangle(outer, solid_brush_.Get());
 
-        if (cap.connected) {
+        if (cap.connected && !cap.warning) {
             ComPtr<ID2D1RoundedRectangleGeometry> clip_geom;
             ComPtr<ID2D1Layer> clip_layer;
             bool pushed_clip = false;
@@ -713,8 +713,8 @@ struct NativeMonitorSurface::Impl {
                 .width = std::max(0.0F, cap.visual_rect.width - 1.0F),
                 .height = std::max(0.0F, cap.visual_rect.height - 1.0F),
             };
-            solid_brush_->SetColor(cap.connected ? palette.capsule_border
-                                                 : palette.capsule_warning_border);
+            solid_brush_->SetColor(cap.warning ? palette.capsule_warning_border
+                                               : palette.capsule_border);
             render_target_->DrawRoundedRectangle(
                 to_rounded_rect(border_rect, std::max(0.0F, cap.rounding_dip - 0.5F)),
                 solid_brush_.Get(), 1.0F);
@@ -867,7 +867,7 @@ struct NativeMonitorSurface::Impl {
                                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             if (!panel.connected || panel.rows.empty()) {
                 const D2D1_COLOR_F text_color =
-                    !panel.connected ? palette.secondary_text : palette.muted_text;
+                    panel.warning ? palette.secondary_text : palette.muted_text;
                 draw_text_line(panel.empty_or_status_text, status_format_.Get(), panel.list_rect,
                                text_color, false);
             } else {

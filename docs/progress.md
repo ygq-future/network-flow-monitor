@@ -835,3 +835,14 @@ Product Host and frontend implementation remain Ticket 01 work.
   - `ensure_factories` 探测系统内置 `Noto Sans SC` 可变中文字体并构建 `IDWriteFontFallback`（覆盖 CJK 区间并串联系统回退），配合 `Segoe UI Variable Text` 使中英文应用名称均支持连续可变字重；
   - 将 `app_name_format_` 提升至 `12.0F` DIP 与 `560.0F`（无 `Noto Sans SC` 时 `550.0F`）并采用 `palette.primary_text` 渲染，同步微调面板标题（`12.5F` / `620.0F`）与状态提示（`11.5F` / `540.0F`）层级；
   - `ensure_rendering_params` 与 `draw_panel` 统一采用 `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE` + `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC`（`gamma = 1.5F`、`enhancedContrast = 0.95F`），消除动画/静止切换跳变与亚像素彩边，同时在深浅色主题下保持笔画饱满圆润。
+
+## 第六十三轮 消除启动期黄色警告胶囊与任务栏 N/A 闪现 — complete
+
+- **问题根因 (`monitor_surface_model.*`, `native_monitor_surface.cpp`, `product_host.*`)**：
+  - `MonitorSurfaceModel::latest_status_` 原先默认初始化为 `{.etw_session_active = false, .state = "Stopped"}`，在 `ProductHost::initialize()` 尚未调用 `collector_companion_->start()` 及异步 IPC 首帧状态到达前，`build_frame()` 将 `capsule.connected` 置为 `false`，致使 `NativeMonitorSurface::Impl::draw_capsule` 在启动瞬间绘制琥珀警告色胶囊；
+  - `ProductHost::is_collector_connected()` 在 `latest_collector_status_` 为空时亦返回 `false`，导致 `apply_taskbar_monitor_config()` 在启动期向 `TaskbarSpeedWindow` 写入未连接状态。
+- **修复 (`monitor_surface_model.*`, `native_monitor_surface.cpp`, `product_host.*`)**：
+  - 将 `MonitorSurfaceModel::latest_status_` 改为 `std::optional<bridge::CollectorStatusDto>`，并在 `CapsuleFrame`、`PanelFrame` 与模型上区分「已连接 (`connected`)」与「明确异常/断连 (`warning`)」：未收到采集器状态前的启动窗口期保持正常空闲胶囊样式（面板若展开则显示 `正在启动...` / `Starting...`），仅在收到失败/停止/ETW 未就绪状态后进入黄色警告；
+  - `ProductHost` 新增 `is_collector_warning()` 与 `apply_collector_status()` 统一状态应用路径，`apply_taskbar_monitor_config()` 在启动等待期不再触发任务栏黄色 `N/A`；若启动后连续 3 秒未收到状态并触发 `DataLivenessAction::CollectorUnavailable`，自动落入异常警告态并在后续恢复连接时自动清除。
+- **测试 (`tests/host_tests.cpp`)**：
+  - 扩展 `native_monitor_surface_suite`，验证 `MonitorSurfaceModel` / `NativeMonitorSurface` 启动待连接期不产生警告胶囊且显示 `正在启动...` / `Starting...`，`Stopped` / `Failed` 切换为警告并显示 `Disconnected`，重连后清除警告；验证 `ProductHost` 初始化期无黄色警告闪现、失败任务投递后激活警告及健康状态到达后恢复。

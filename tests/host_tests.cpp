@@ -3632,6 +3632,15 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                                            .chinese_locale = true,
                                            .reduced_motion = true,
                                        });
+        {
+            const auto startup_frame =
+                surface.model().build_frame(DipSize{.width = 340.0F, .height = 80.0F});
+            context.Check(!startup_frame.capsule.connected && !startup_frame.capsule.warning,
+                          "initial startup capsule stays non-warning before collector status");
+            context.Check(!startup_frame.panel.warning &&
+                              startup_frame.panel.empty_or_status_text == L"正在启动...",
+                          "initial startup panel shows Starting status instead of Disconnected");
+        }
         surface.on_collector_status(
             nfm::host::bridge::CollectorStatusDto{.etw_session_active = true, .state = "Running"});
         surface.on_ranking_snapshot(nfm::host::bridge::RankingSnapshotDto{
@@ -3672,10 +3681,12 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             .pinned = false,
             .dock_side = nfm::config::DockSide::Right,
         });
-        context.Check(!surface.model()
-                           .build_frame(DipSize{.width = 340.0F, .height = 64.0F})
-                           .capsule.connected,
-                      "failed collector marks capsule disconnected for abnormal warning fill");
+        {
+            const auto failed_frame =
+                surface.model().build_frame(DipSize{.width = 340.0F, .height = 64.0F});
+            context.Check(!failed_frame.capsule.connected && failed_frame.capsule.warning,
+                          "failed collector marks capsule disconnected with warning fill");
+        }
         context.Check(
             surface.render_if_needed(true),
             "NativeMonitorSurface paints disconnected warning capsule via UpdateLayeredWindow");
@@ -3695,6 +3706,14 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                                           .chinese_locale = false,
                                           .reduced_motion = true,
                                       });
+        {
+            const auto pending_frame =
+                reduced_model.build_frame(DipSize{.width = 340.0F, .height = 80.0F});
+            context.Check(!pending_frame.capsule.connected && !pending_frame.capsule.warning &&
+                              !pending_frame.panel.connected && !pending_frame.panel.warning &&
+                              pending_frame.panel.empty_or_status_text == L"Starting...",
+                          "reduced_model starts pending without warning before collector status");
+        }
         reduced_model.on_collector_status(
             nfm::host::bridge::CollectorStatusDto{.etw_session_active = true, .state = "Running"});
         reduced_model.set_surface_state(SurfaceVisibilityState{
@@ -3723,6 +3742,24 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             nfm::host::bridge::CollectorStatusDto{.etw_session_active = false, .state = "Stopped"});
         context.Check(reduced_model.desired_panel_height_dip() == 84,
                       "disconnect resets panel height to empty status height");
+        {
+            const auto stopped_frame =
+                reduced_model.build_frame(DipSize{.width = 340.0F, .height = 80.0F});
+            context.Check(!stopped_frame.capsule.connected && stopped_frame.capsule.warning &&
+                              !stopped_frame.panel.connected && stopped_frame.panel.warning &&
+                              stopped_frame.panel.empty_or_status_text == L"Disconnected",
+                          "stopped collector transitions model to warning Disconnected state");
+        }
+        reduced_model.on_collector_status(
+            nfm::host::bridge::CollectorStatusDto{.etw_session_active = true, .state = "Running"});
+        {
+            const auto reconnected_frame =
+                reduced_model.build_frame(DipSize{.width = 340.0F, .height = 80.0F});
+            context.Check(reconnected_frame.capsule.connected &&
+                              !reconnected_frame.capsule.warning &&
+                              reconnected_frame.panel.connected && !reconnected_frame.panel.warning,
+                          "reconnected collector clears warning state");
+        }
         context.Check(format_compact_rate(0U, nfm::config::SpeedUnit::Bits) == L"0 bps",
                       "zero rate in bits mode uses bits unit");
     }
@@ -3807,6 +3844,9 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             },
         });
         context.Check(host.initialize(), "headless ProductHost initializes with zero WebView2");
+        context.Check(
+            !host.is_collector_warning(),
+            "ProductHost starts without premature collector warning before status arrives");
         context.Check(!host.has_settings_webview() && created_count == 0,
                       "ProductHost starts with zero pre-warmed settings WebView2");
 
@@ -4009,6 +4049,57 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                               last_webview->last_resize_width_px_ == rescaled->width_px &&
                               last_webview->last_resize_height_px_ == rescaled->height_px,
                           "RasterizationScaleChanged callback re-syncs settings window bounds");
+        }
+        host.shutdown();
+        std::filesystem::remove_all(temp_dir, ec);
+    }
+
+    // Verify ProductHost suppresses warning during startup and activates warning once failure
+    // posts.
+    {
+        const auto temp_dir = std::filesystem::temp_directory_path() /
+                              ("nfm_startup_warn_host_" + std::to_string(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(temp_dir, ec);
+        std::filesystem::create_directories(temp_dir, ec);
+        const auto stub_collector_path = temp_dir / "stub-collector.exe";
+        {
+            std::ofstream stub_file(stub_collector_path, std::ios::binary);
+            stub_file << "not-a-valid-pe-executable";
+        }
+        nfm::host::app::ProductHost host(nfm::host::app::ProductHostOptions{
+            .static_assets_dir = temp_dir,
+            .collector_executable_path = stub_collector_path,
+            .config_file_path = temp_dir / "config.json",
+        });
+        context.Check(host.initialize(), "ProductHost initializes cleanly");
+        context.Check(!host.is_collector_warning(),
+                      "ProductHost initial render avoids yellow warning flash before status");
+        if (host.collector() != nullptr) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            context.Check(host.is_collector_warning(),
+                          "ProductHost activates collector warning once failure status arrives");
+            host.collector()->inject_hello_ack(nfm::ipc::HelloAckMessage{
+                .protocol_version = 1,
+                .collector_instance_id = "startup_recover",
+                .collector_pid = 4321,
+            });
+            host.collector()->inject_collector_status(nfm::ipc::CollectorStatusMessage{
+                .monotonic_ms = 100,
+                .etw_session_active = true,
+                .dropped_packets = 0,
+                .active_pids = 1,
+            });
+            while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE) != FALSE) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            context.Check(!host.is_collector_warning(),
+                          "ProductHost clears collector warning after healthy status arrives");
         }
         host.shutdown();
         std::filesystem::remove_all(temp_dir, ec);

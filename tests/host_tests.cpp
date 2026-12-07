@@ -4221,7 +4221,9 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             host.on_resize_settings_window(500);
             if (host.is_settings_height_animating()) {
                 host.on_surface_clock_tick(std::chrono::milliseconds{70});
-                host.on_resize_settings_window(320);
+            }
+            host.on_resize_settings_window(320);
+            if (host.is_settings_height_animating()) {
                 host.on_surface_clock_tick(std::chrono::milliseconds{220});
             }
             const auto expected_320 = nfm::host::app::compute_settings_window_bounds(

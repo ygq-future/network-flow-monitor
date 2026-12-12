@@ -20,6 +20,7 @@ struct SettingsLoadingOptions {
     bool dark_mode{true};
     bool chinese_locale{false};
     bool reduced_motion{false};
+    bool load_failed{false};
 };
 
 // Lightweight transient Direct2D/DirectWrite loading overlay painted directly onto the Settings

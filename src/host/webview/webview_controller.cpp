@@ -169,6 +169,8 @@ struct WebView2Controller::Impl {
     double rasterization_scale_{0.0};
     bool is_ready_{false};
     bool is_creating_{false};
+    bool navigation_pending_{false};
+    bool has_completed_navigation_{false};
     bool desired_visible_{true};
     bool desired_low_memory_{false};
     bool is_suspended_{false};
@@ -206,6 +208,8 @@ struct WebView2Controller::Impl {
     void reset_controller() {
         is_ready_ = false;
         is_creating_ = false;
+        navigation_pending_ = false;
+        has_completed_navigation_ = false;
         is_suspended_ = false;
         if (parent_hwnd_ != nullptr) {
             UnsubclassWebViewChildren(parent_hwnd_);
@@ -271,7 +275,12 @@ struct WebView2Controller::Impl {
                                        ")");
                     }
                 }
-            } else if (is_ready_ && !is_suspended_) {
+            } else if (is_ready_ && has_completed_navigation_ && !navigation_pending_ &&
+                       !is_suspended_) {
+                // A cold-started controller is intentionally invisible while its first navigation
+                // runs, and it only becomes visible from NavigationCompleted. Suspending it before
+                // that event pins a renderer that has no later visibility transition to wake it,
+                // so only suspend a WebView that has finished presenting a page and is not loading.
                 is_suspended_ = true;
                 const auto alive = alive_;
                 static_cast<void>(webview_v3->TrySuspend(
@@ -351,6 +360,11 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     if (FAILED(ctrl_hr) || ctrl == nullptr) {
                         impl_->release_controller_registration();
                         SharedEnvironment().Reset();
+                        if (impl_->diagnostic_cb_) {
+                            impl_->diagnostic_cb_("WebView2 controller creation failed (hr=" +
+                                                  std::to_string(static_cast<long long>(ctrl_hr)) +
+                                                  ")");
+                        }
                         return ctrl_hr;
                     }
                     impl_->controller_ = ctrl;
@@ -390,8 +404,13 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                     // Navigation starting policy filter
                     impl_->webview_->add_NavigationStarting(
                         Callback<ICoreWebView2NavigationStartingEventHandler>(
-                            [](ICoreWebView2* /*sender*/,
-                               ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                            [this,
+                             alive](ICoreWebView2* /*sender*/,
+                                    ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                                if (!(*alive)) {
+                                    return S_OK;
+                                }
+                                impl_->navigation_pending_ = true;
                                 LPWSTR uri_raw = nullptr;
                                 if (SUCCEEDED(args->get_Uri(&uri_raw)) && uri_raw != nullptr) {
                                     std::wstring uri = uri_raw;
@@ -459,6 +478,8 @@ bool WebView2Controller::initialize(HWND parent_hwnd,
                                 if (!(*alive)) {
                                     return S_OK;
                                 }
+                                impl_->navigation_pending_ = false;
+                                impl_->has_completed_navigation_ = true;
                                 BOOL is_success = FALSE;
                                 args->get_IsSuccess(&is_success);
                                 int http_status = 200;
@@ -686,8 +707,17 @@ void WebView2Controller::navigate(std::wstring_view url) {
         impl_->last_navigated_url_.assign(url);
     }
     if (impl_->webview_.Get() != nullptr && !url.empty()) {
+        impl_->navigation_pending_ = true;
         std::wstring url_str(url);
-        impl_->webview_->Navigate(url_str.c_str());
+        const HRESULT navigate_result = impl_->webview_->Navigate(url_str.c_str());
+        if (FAILED(navigate_result)) {
+            impl_->navigation_pending_ = false;
+            if (impl_->diagnostic_cb_) {
+                impl_->diagnostic_cb_("WebView2 navigate failed (hr=" +
+                                      std::to_string(static_cast<std::uint32_t>(navigate_result)) +
+                                      ")");
+            }
+        }
     }
 }
 
@@ -721,10 +751,14 @@ void WebView2Controller::reload() {
     if (impl_->webview_.Get() == nullptr) {
         return;
     }
+    impl_->navigation_pending_ = true;
     const HRESULT reload_result = impl_->webview_->Reload();
-    if (FAILED(reload_result) && impl_->diagnostic_cb_) {
-        impl_->diagnostic_cb_("WebView2 reload failed (hr=" +
-                              std::to_string(static_cast<std::uint32_t>(reload_result)) + ")");
+    if (FAILED(reload_result)) {
+        impl_->navigation_pending_ = false;
+        if (impl_->diagnostic_cb_) {
+            impl_->diagnostic_cb_("WebView2 reload failed (hr=" +
+                                  std::to_string(static_cast<std::uint32_t>(reload_result)) + ")");
+        }
     }
 }
 

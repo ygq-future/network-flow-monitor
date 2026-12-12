@@ -27,6 +27,12 @@ constexpr std::chrono::milliseconds kPresentationRepairLogCooldown{30'000};
 constexpr std::chrono::milliseconds kUiStallLogThreshold{750};
 constexpr std::chrono::milliseconds kUiStallLogCooldown{5'000};
 constexpr std::chrono::milliseconds kHistoryPushInterval{30'000};
+// A ready controller has already created the browser process, so its local bundle should commit in
+// well under a second. Creation itself can legitimately take much longer on a cold boot, so it gets
+// a wider bound before the watchdog rebuilds the controller.
+constexpr std::chrono::milliseconds kSettingsNavigationStallTimeout{10'000};
+constexpr std::chrono::milliseconds kSettingsCreationStallTimeout{60'000};
+constexpr std::uint32_t kMaxSettingsLoadingRecoveries{2};
 
 [[nodiscard]] bool system_prefers_reduced_motion() noexcept {
     BOOL animations_enabled = TRUE;
@@ -491,9 +497,7 @@ void ProductHost::shutdown() {
     settings_reclaim_remaining_ = std::chrono::milliseconds{0};
     settings_webview_loaded_ = false;
     settings_loading_surface_.release_resources();
-    settings_bridge_.reset();
-    settings_webview_.reset();
-    webview::WebView2Controller::release_shared_environment_if_unused();
+    release_settings_webview();
     if (settings_window_) {
         settings_window_->close();
     }
@@ -823,6 +827,15 @@ void ProductHost::on_surface_clock_tick(std::chrono::milliseconds elapsed) {
     if (settings_surface_visible_ && !settings_webview_loaded_ && settings_window_ &&
         settings_window_->hwnd() != nullptr) {
         settings_loading_surface_.advance(elapsed);
+        if (!settings_loading_failed_ && settings_webview_) {
+            settings_loading_elapsed_ += elapsed;
+            const bool ready = settings_webview_->is_ready();
+            const auto stall_timeout =
+                ready ? kSettingsNavigationStallTimeout : kSettingsCreationStallTimeout;
+            if (settings_loading_elapsed_ >= stall_timeout) {
+                recover_settings_webview_from_stall(ready);
+            }
+        }
         InvalidateRect(settings_window_->hwnd(), nullptr, FALSE);
     }
     if (settings_height_anim_.is_active()) {
@@ -948,6 +961,7 @@ void ProductHost::sync_settings_loading_options() noexcept {
         .dark_mode = resolve_dark_mode(),
         .chinese_locale = platform::resolve_chinese_locale(current_config_.appearance.language),
         .reduced_motion = system_prefers_reduced_motion(),
+        .load_failed = settings_loading_failed_,
     });
 }
 void ProductHost::create_settings_webview() {
@@ -992,6 +1006,7 @@ void ProductHost::create_settings_webview() {
         settings_window_->hide();
         return;
     }
+    write_diagnostic_log(config::LogLevel::Info, "Settings WebView2 cold start");
     settings_webview_loaded_ = false;
     settings_webview_->set_memory_target_low(!settings_surface_visible_);
     settings_webview_->set_visible(false);
@@ -1035,55 +1050,67 @@ void ProductHost::create_settings_webview() {
             });
         }
     });
-    settings_webview_->set_navigation_callback([this](bool /*is_success*/, int /*http_status*/) {
-        if (window_ != nullptr) {
-            window_->post_ui_task([this]() noexcept {
-                try {
-                    settings_webview_loaded_ = true;
-                    settings_loading_surface_.release_resources();
-                    if (settings_window_ && settings_bridge_) {
-                        settings_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
-                            .surface = bridge::SurfaceKind::Settings,
-                            .pinned = coordinator_ ? coordinator_->state().is_pinned : false,
-                            .dock_side = coordinator_ ? coordinator_->state().anchor_side
-                                                      : config::DockSide::Right,
-                            .auto_hidden = false,
-                            .route = settings_active_route_,
-                        });
-                        settings_bridge_->post_config_changed(current_config_);
-                        if (latest_collector_status_.has_value()) {
-                            settings_bridge_->post_collector_status(*latest_collector_status_);
+    const std::weak_ptr<webview::IWebViewController> webview_instance = settings_webview_;
+    settings_webview_->set_navigation_callback(
+        [this, webview_instance](bool /*is_success*/, int /*http_status*/) {
+            if (window_ != nullptr) {
+                window_->post_ui_task([this, webview_instance]() noexcept {
+                    try {
+                        const auto current_webview = webview_instance.lock();
+                        if (!current_webview || current_webview != settings_webview_) {
+                            // A superseded controller reported navigation after the watchdog
+                            // rebuilt the surface; never let it reveal a page that no longer
+                            // belongs here.
+                            return;
                         }
-                        if (app_updater_) {
-                            settings_bridge_->post_update_status(app_updater_->status());
-                        }
-                        if (collector_companion_) {
-                            settings_bridge_->post_connected_applications(
-                                collector_companion_->connected_applications());
-                        }
-                        if (traffic_history_store_) {
-                            settings_bridge_->post_traffic_history(
-                                traffic_history_store_->export_dto(
-                                    current_config_.ranking.excluded_programs));
-                        }
-                        if (settings_surface_visible_) {
-                            sync_settings_window_bounds(false);
-                            if (settings_webview_) {
-                                settings_webview_->set_memory_target_low(false);
-                                settings_webview_->set_visible(true);
+                        settings_webview_loaded_ = true;
+                        settings_loading_elapsed_ = std::chrono::milliseconds{0};
+                        settings_loading_recovery_attempts_ = 0;
+                        settings_loading_failed_ = false;
+                        settings_loading_surface_.release_resources();
+                        if (settings_window_ && settings_bridge_) {
+                            settings_bridge_->post_surface_changed(bridge::SurfaceChangedDto{
+                                .surface = bridge::SurfaceKind::Settings,
+                                .pinned = coordinator_ ? coordinator_->state().is_pinned : false,
+                                .dock_side = coordinator_ ? coordinator_->state().anchor_side
+                                                          : config::DockSide::Right,
+                                .auto_hidden = false,
+                                .route = settings_active_route_,
+                            });
+                            settings_bridge_->post_config_changed(current_config_);
+                            if (latest_collector_status_.has_value()) {
+                                settings_bridge_->post_collector_status(*latest_collector_status_);
                             }
-                            settings_window_->show(SW_SHOW);
-                            SetForegroundWindow(settings_window_->hwnd());
-                        } else if (settings_webview_) {
-                            settings_webview_->set_memory_target_low(true);
-                            settings_webview_->set_visible(false);
+                            if (app_updater_) {
+                                settings_bridge_->post_update_status(app_updater_->status());
+                            }
+                            if (collector_companion_) {
+                                settings_bridge_->post_connected_applications(
+                                    collector_companion_->connected_applications());
+                            }
+                            if (traffic_history_store_) {
+                                settings_bridge_->post_traffic_history(
+                                    traffic_history_store_->export_dto(
+                                        current_config_.ranking.excluded_programs));
+                            }
+                            if (settings_surface_visible_) {
+                                sync_settings_window_bounds(false);
+                                if (settings_webview_) {
+                                    settings_webview_->set_memory_target_low(false);
+                                    settings_webview_->set_visible(true);
+                                }
+                                settings_window_->show(SW_SHOW);
+                                SetForegroundWindow(settings_window_->hwnd());
+                            } else if (settings_webview_) {
+                                settings_webview_->set_memory_target_low(true);
+                                settings_webview_->set_visible(false);
+                            }
                         }
+                    } catch (...) {
                     }
-                } catch (...) {
-                }
-            });
-        }
-    });
+                });
+            }
+        });
     if (!settings_webview_->initialize(settings_window_->hwnd(), options_.static_assets_dir)) {
         write_diagnostic_log(config::LogLevel::Error,
                              "Failed to initialize the settings WebView2 controller");
@@ -1093,8 +1120,7 @@ void ProductHost::create_settings_webview() {
         if (settings_window_) {
             settings_window_->hide();
         }
-        settings_webview_.reset();
-        settings_bridge_.reset();
+        release_settings_webview();
         return;
     }
     if (!options_.dev_server_url.empty()) {
@@ -1427,12 +1453,45 @@ void ProductHost::reclaim_settings_webview() {
         return;
     }
     settings_webview_loaded_ = false;
+    settings_loading_elapsed_ = std::chrono::milliseconds{0};
+    settings_loading_recovery_attempts_ = 0;
+    settings_loading_failed_ = false;
     settings_loading_surface_.release_resources();
+    release_settings_webview();
+    write_diagnostic_log(config::LogLevel::Info,
+                         "Settings WebView2 reclaimed after idle grace period");
+}
+
+void ProductHost::release_settings_webview() noexcept {
     settings_bridge_.reset();
     settings_webview_.reset();
     webview::WebView2Controller::release_shared_environment_if_unused();
-    write_diagnostic_log(config::LogLevel::Info,
-                         "Settings WebView2 reclaimed after idle grace period");
+}
+
+void ProductHost::recover_settings_webview_from_stall(bool ready) {
+    ++settings_loading_recovery_attempts_;
+    const std::string_view stage = ready ? "navigation" : "controller creation";
+    write_diagnostic_log(config::LogLevel::Error,
+                         "Settings WebView2 " + std::string{stage} + " stalled for " +
+                             std::to_string(settings_loading_elapsed_.count()) + " ms (attempt=" +
+                             std::to_string(settings_loading_recovery_attempts_) + ")");
+    settings_loading_elapsed_ = std::chrono::milliseconds{0};
+    if (settings_loading_recovery_attempts_ > kMaxSettingsLoadingRecoveries) {
+        // Stop masking the failure behind an endless spinner. Releasing the controller keeps the
+        // close button and the next open functional instead of trapping a wedged browser instance.
+        settings_loading_failed_ = true;
+        release_settings_webview();
+        sync_settings_loading_options();
+        write_diagnostic_log(config::LogLevel::Error,
+                             "Settings WebView2 failed to present; the next Settings open retries");
+        return;
+    }
+    if (ready) {
+        settings_webview_->reload();
+        return;
+    }
+    release_settings_webview();
+    create_settings_webview();
 }
 
 void ProductHost::push_traffic_history_to_settings(bool force) {
@@ -1993,6 +2052,9 @@ void ProductHost::on_open_settings(std::string_view route) {
         settings_active_route_ = "general";
     }
     settings_reclaim_remaining_ = std::chrono::milliseconds{0};
+    settings_loading_elapsed_ = std::chrono::milliseconds{0};
+    settings_loading_recovery_attempts_ = 0;
+    settings_loading_failed_ = false;
     settings_surface_visible_ = true;
     if (window_ && window_->hwnd() != nullptr) {
         ensure_settings_window();

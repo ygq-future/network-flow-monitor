@@ -4037,6 +4037,9 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                     nav_cb_(true, 200);
                 }
             }
+            void reload() override {
+                ++reload_count_;
+            }
             void set_rasterization_scale_and_notify(double scale) {
                 rasterization_scale_ = scale;
                 if (scale_cb_) {
@@ -4045,6 +4048,7 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
             }
             int last_resize_width_px_{0};
             int last_resize_height_px_{0};
+            int reload_count_{0};
             double rasterization_scale_{0.0};
             nfm::host::webview::RasterizationScaleChangedCallback scale_cb_;
             bool ready_{false};
@@ -4315,6 +4319,35 @@ void TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(TestContext& context) {
                               last_webview->last_resize_height_px_ == rescaled->height_px,
                           "RasterizationScaleChanged callback re-syncs settings window bounds");
         }
+
+        // A ready controller whose navigation completion never arrives must not leave the loading
+        // overlay spinning forever.
+        host.on_hide_monitor();
+        host.on_surface_clock_tick(std::chrono::milliseconds{60'000});
+        context.Check(!host.has_settings_webview(),
+                      "stall test starts from a reclaimed settings WebView");
+        const int created_before_stall = created_count;
+        host.on_tray_settings();
+        const std::shared_ptr<FakeSettingsWebView> stalled = last_webview;
+        context.Check(host.is_settings_loading() && created_count == created_before_stall + 1,
+                      "stalled cold start begins with the loading overlay");
+
+        host.on_surface_clock_tick(std::chrono::milliseconds{10'000});
+        context.Check(stalled != nullptr && stalled->reload_count_ == 1,
+                      "stalled navigation reloads once after the navigation timeout");
+        host.on_surface_clock_tick(std::chrono::milliseconds{10'000});
+        context.Check(stalled != nullptr && stalled->reload_count_ == 2,
+                      "a second stalled navigation reloads once more");
+        host.on_surface_clock_tick(std::chrono::milliseconds{10'000});
+        context.Check(!host.has_settings_webview() && host.is_settings_loading(),
+                      "exhausted recoveries release the controller but keep the failure surface");
+
+        host.on_hide_monitor();
+        host.on_tray_settings();
+        context.Check(host.has_settings_webview() && created_count == created_before_stall + 2 &&
+                          host.is_settings_loading(),
+                      "reopening after a reported loading failure starts a fresh controller");
+
         host.shutdown();
         std::filesystem::remove_all(temp_dir, ec);
     }

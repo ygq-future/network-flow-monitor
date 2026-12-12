@@ -432,10 +432,15 @@ struct SettingsLoadingSurface::Impl {
         // Centered spinner + caption in body area
         const float body_cy = kHeaderHeightDip + ((height_dip - kHeaderHeightDip) * 0.46F);
         const float body_cx = width_dip * 0.5F;
-        draw_spinner(body_cx, body_cy - 10.0F, palette);
+        std::wstring caption;
+        if (options_.load_failed) {
+            caption = options_.chinese_locale ? L"设置加载失败，请关闭后重新打开"
+                                              : L"Settings failed to load. Close and reopen.";
+        } else {
+            draw_spinner(body_cx, body_cy - 10.0F, palette);
+            caption = options_.chinese_locale ? L"正在加载设置..." : L"Loading settings...";
+        }
 
-        const std::wstring caption =
-            options_.chinese_locale ? L"正在加载设置..." : L"Loading settings...";
         solid_brush_->SetColor(palette.caption_text);
         render_target_->DrawTextW(
             caption.c_str(), static_cast<UINT32>(caption.size()), caption_format_.Get(),

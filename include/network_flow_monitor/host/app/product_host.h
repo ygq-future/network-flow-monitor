@@ -187,6 +187,8 @@ class ProductHost : public platform::IWindowEventListener,
     void create_settings_webview();
     void close_settings_window();
     void reclaim_settings_webview();
+    void release_settings_webview() noexcept;
+    void recover_settings_webview_from_stall(bool ready);
     [[nodiscard]] double settings_effective_scale() const noexcept;
     [[nodiscard]] std::optional<surface::MonitorArea> settings_target_work_area() const;
     void sync_settings_window_bounds(bool center_in_work_area);
@@ -234,6 +236,9 @@ class ProductHost : public platform::IWindowEventListener,
     std::chrono::milliseconds collapse_bounds_remaining_{0};
     std::chrono::milliseconds panel_shrink_bounds_remaining_{0};
     std::chrono::milliseconds settings_reclaim_remaining_{0};
+    std::chrono::milliseconds settings_loading_elapsed_{0};
+    std::uint32_t settings_loading_recovery_attempts_{0};
+    bool settings_loading_failed_{false};
     std::chrono::milliseconds watchdog_elapsed_{0};
     std::chrono::milliseconds history_persist_elapsed_{0};
     std::chrono::milliseconds history_push_cooldown_{0};

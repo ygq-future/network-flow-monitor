@@ -67,6 +67,9 @@ export const enUS: TranslationSchema = {
     // General
     launchAtStartup: 'Launch at Windows startup',
     launchAtStartupDesc: 'Start monitor automatically at user sign-in',
+    showTaskbarMonitor: 'Show Taskbar Monitor',
+    showTaskbarMonitorDesc:
+      'Master switch; turning it off stops CPU, GPU, and memory telemetry sampling while network capture keeps running',
     showTaskbarSpeed: 'Show Taskbar Speed',
     showTaskbarSpeedDesc: 'Display live upload and download rates as a fixed vertical pair on the Windows taskbar',
     showTaskbarCpuUsage: 'Show CPU Usage',

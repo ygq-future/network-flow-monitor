@@ -68,6 +68,8 @@ export interface TranslationSchema {
     // General
     launchAtStartup: string
     launchAtStartupDesc: string
+    showTaskbarMonitor: string
+    showTaskbarMonitorDesc: string
     showTaskbarSpeed: string
     showTaskbarSpeedDesc: string
     showTaskbarCpuUsage: string

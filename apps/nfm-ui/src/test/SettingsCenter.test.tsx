@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { SettingsCenter } from '../features/settings/SettingsCenter'
 import { BridgeProvider } from '../bridge/BridgeContext'
 import { MockBridge } from '../bridge/nativeBridge'
@@ -123,6 +123,30 @@ describe('SettingsCenter', () => {
       key: 'floating.hide_capsule_when_fullscreen',
       value: true,
     })
+  })
+
+  it('toggles taskbar monitor master switch and disables item switches when off', async () => {
+    const bridge = new MockBridge(false)
+    const spySend = vi.spyOn(bridge, 'sendCommand')
+    renderWithProviders(<SettingsCenter />, bridge)
+
+    fireEvent.click(screen.getByRole('button', { name: /Taskbar Monitor/i }))
+
+    const masterToggle = screen.getByRole('switch', { name: /Show Taskbar Monitor/i })
+    expect(masterToggle).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: /Show Taskbar Speed/i })).not.toBeDisabled()
+
+    fireEvent.click(masterToggle)
+    expect(spySend).toHaveBeenCalledWith('updateSetting', {
+      key: 'display.show_taskbar_monitor',
+      value: false,
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: /Show Taskbar Monitor/i })).toHaveAttribute('aria-checked', 'false'),
+    )
+    expect(screen.getByRole('switch', { name: /Show Taskbar Speed/i })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: /Show GPU Memory/i })).toBeDisabled()
   })
 
   it('normalizes legacy collector tab to general', () => {

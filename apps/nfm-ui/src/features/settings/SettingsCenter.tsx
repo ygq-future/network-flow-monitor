@@ -318,6 +318,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
     bridge.sendCommand('updateSetting', { key, value })
   }
   const excludedPrograms = config.ranking.excludedPrograms ?? []
+  const taskbarMonitorEnabled = config.general.showTaskbarMonitor !== false
 
   const handleAddExcludedProgram = (rawEntry: string) => {
     const trimmed = rawEntry.trim()
@@ -916,12 +917,24 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
             {activeTab === 'taskbar' && (
               <Card className="flex flex-col divide-y divide-zinc-200/70 px-3 py-2 dark:divide-zinc-800/80">
                 <SettingsRow
+                  label={t.settings.showTaskbarMonitor}
+                  description={t.settings.showTaskbarMonitorDesc}
+                  control={
+                    <Toggle
+                      checked={taskbarMonitorEnabled}
+                      onChange={val => handleUpdate('display.show_taskbar_monitor', val)}
+                      ariaLabel={t.settings.showTaskbarMonitor}
+                    />
+                  }
+                />
+                <SettingsRow
                   label={t.settings.showTaskbarSpeed}
                   description={t.settings.showTaskbarSpeedDesc}
                   control={
                     <Toggle
                       checked={Boolean(config.general.showTaskbarSpeed)}
                       onChange={val => handleUpdate('display.show_taskbar_speed', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarSpeed}
                     />
                   }
@@ -933,6 +946,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarCpuUsage)}
                       onChange={val => handleUpdate('display.show_taskbar_cpu_usage', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarCpuUsage}
                     />
                   }
@@ -944,6 +958,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarCpuTemp)}
                       onChange={val => handleUpdate('display.show_taskbar_cpu_temp', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarCpuTemp}
                     />
                   }
@@ -955,6 +970,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarCpuPower)}
                       onChange={val => handleUpdate('display.show_taskbar_cpu_power', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarCpuPower}
                     />
                   }
@@ -966,6 +982,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarMemoryUsage)}
                       onChange={val => handleUpdate('display.show_taskbar_memory_usage', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarMemoryUsage}
                     />
                   }
@@ -977,6 +994,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarGpuUsage)}
                       onChange={val => handleUpdate('display.show_taskbar_gpu_usage', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarGpuUsage}
                     />
                   }
@@ -988,6 +1006,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                     <Toggle
                       checked={Boolean(config.general.showTaskbarGpuMemory)}
                       onChange={val => handleUpdate('display.show_taskbar_gpu_memory', val)}
+                      disabled={!taskbarMonitorEnabled}
                       ariaLabel={t.settings.showTaskbarGpuMemory}
                     />
                   }

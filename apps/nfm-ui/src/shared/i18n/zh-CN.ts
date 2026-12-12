@@ -67,6 +67,8 @@ export const zhCN: TranslationSchema = {
     // General
     launchAtStartup: '登录 Windows 时自动启动',
     launchAtStartupDesc: '登录系统桌面时自动运行监视器',
+    showTaskbarMonitor: '显示任务栏监控',
+    showTaskbarMonitorDesc: '总开关；关闭后停止 CPU、GPU、内存等硬件遥测采样，网络采集不受影响',
     showTaskbarSpeed: '显示任务栏网速',
     showTaskbarSpeedDesc: '在系统任务栏固定成对展示上下行实时网速',
     showTaskbarCpuUsage: '显示 CPU 使用率',

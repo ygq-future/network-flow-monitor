@@ -300,6 +300,7 @@ bool ProductHost::initialize() {
     collector_companion_->set_ranking_snapshot_callback(
         [this](const bridge::RankingSnapshotDto& snapshot) {
             frames_received_.fetch_add(1U, std::memory_order_relaxed);
+            ranking_frames_received_.fetch_add(1U, std::memory_order_relaxed);
             if (window_ != nullptr) {
                 auto snap_ptr = std::make_shared<bridge::RankingSnapshotDto>(snapshot);
                 window_->post_ui_task([this, snap_ptr]() noexcept {
@@ -1455,6 +1456,7 @@ void ProductHost::evaluate_data_liveness() {
         .collector_streaming =
             collector_companion_ != nullptr && collector_companion_->is_running(),
         .frames_received = frames_received_.load(std::memory_order_relaxed),
+        .ranking_frames_received = ranking_frames_received_.load(std::memory_order_relaxed),
         .etw_active =
             !latest_collector_status_.has_value() || latest_collector_status_->etw_session_active,
         .collector_expected = collector_companion_ != nullptr && !is_shutting_down_,
@@ -1481,6 +1483,38 @@ void ProductHost::evaluate_data_liveness() {
                                  "Traffic data stream recovered (" +
                                      std::to_string(observation.frames_received) +
                                      " frames accepted)");
+            break;
+        case lifecycle::DataLivenessAction::RankingStallDetected: {
+            lifecycle::CollectorInfo info;
+            if (collector_companion_ != nullptr) {
+                info = collector_companion_->get_info();
+            }
+            write_diagnostic_log(
+                config::LogLevel::Error,
+                "Ranking snapshot stream stalled for " +
+                    std::to_string(liveness_monitor_.last_ranking_stall_duration().count()) +
+                    " ms while traffic ticks continue; monitor panel and taskbar rates are frozen "
+                    "(collector pid=" +
+                    std::to_string(info.process_id) + ", instance=" + info.instance_id +
+                    ", state=" + std::string{lifecycle::to_string(info.state)} + ")");
+            break;
+        }
+        case lifecycle::DataLivenessAction::RankingStallCleared:
+            write_diagnostic_log(config::LogLevel::Info,
+                                 "Ranking snapshot stream recovered (" +
+                                     std::to_string(observation.ranking_frames_received) +
+                                     " snapshots accepted)");
+            break;
+        case lifecycle::DataLivenessAction::RankingStallRestartRequested:
+            write_diagnostic_log(
+                config::LogLevel::Error,
+                "Restarting collector: ranking snapshots stopped while traffic ticks continue");
+            if (collector_companion_ != nullptr) {
+                const bool restarted = collector_companion_->restart();
+                write_diagnostic_log(restarted ? config::LogLevel::Info : config::LogLevel::Error,
+                                     restarted ? "Collector restart completed"
+                                               : "Collector restart failed");
+            }
             break;
         case lifecycle::DataLivenessAction::CollectorUnavailable: {
             lifecycle::CollectorInfo info;

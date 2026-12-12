@@ -3441,8 +3441,11 @@ const Clock::time_point kOrigin = Clock::time_point{} + seconds{60};
 }
 
 [[nodiscard]] DataLivenessObservation StreamingFrame(Clock::time_point now, std::uint64_t frames) {
-    return DataLivenessObservation{
-        .now = now, .collector_streaming = true, .frames_received = frames, .etw_active = true};
+    return DataLivenessObservation{.now = now,
+                                   .collector_streaming = true,
+                                   .frames_received = frames,
+                                   .ranking_frames_received = frames,
+                                   .etw_active = true};
 }
 void TestCollectorStallEscalation(TestContext& context) {
     DataLivenessMonitor monitor;
@@ -3473,6 +3476,49 @@ void TestCollectorStallEscalation(TestContext& context) {
                   "stall clears as soon as a frame arrives");
     context.Check(monitor.last_stall_duration() >= seconds{3},
                   "measured stall duration is reported for diagnostics");
+}
+
+void TestRankingStallRestartsWhileTicksContinue(TestContext& context) {
+    struct FrameCounts {
+        std::uint64_t traffic{};
+        std::uint64_t ranking{};
+    };
+    DataLivenessMonitor monitor;
+    auto observation = [](Clock::time_point now, FrameCounts frames) {
+        auto value = StreamingFrame(now, frames.traffic);
+        value.ranking_frames_received = frames.ranking;
+        return value;
+    };
+    context.Check(monitor.Observe(observation(kOrigin, {.traffic = 10U, .ranking = 3U})).empty(),
+                  "healthy tick and ranking streams are quiet");
+    context.Check(
+        monitor.Observe(observation(kOrigin + seconds{2}, {.traffic = 11U, .ranking = 3U})).empty(),
+        "ranking stall below the log threshold is quiet");
+
+    context.Check(
+        Has(monitor.Observe(observation(kOrigin + seconds{3}, {.traffic = 12U, .ranking = 3U})),
+            DataLivenessAction::RankingStallDetected),
+        "ranking stall is logged while traffic ticks keep advancing");
+    context.Check(
+        !Has(monitor.Observe(observation(kOrigin + seconds{9}, {.traffic = 16U, .ranking = 3U})),
+             DataLivenessAction::RankingStallRestartRequested),
+        "no ranking restart before the restart threshold");
+    const auto restarted =
+        monitor.Observe(observation(kOrigin + seconds{10}, {.traffic = 17U, .ranking = 3U}));
+    context.Check(!Has(restarted, DataLivenessAction::CollectorStallDetected),
+                  "a ranking-only stall never reports a traffic stall");
+    context.Check(Has(restarted, DataLivenessAction::RankingStallRestartRequested),
+                  "ranking stall restarts the collector after ten seconds");
+    context.Check(
+        !Has(monitor.Observe(observation(kOrigin + seconds{11}, {.traffic = 18U, .ranking = 3U})),
+             DataLivenessAction::RankingStallRestartRequested),
+        "ranking restart is requested once per episode");
+    context.Check(
+        Has(monitor.Observe(observation(kOrigin + seconds{12}, {.traffic = 19U, .ranking = 4U})),
+            DataLivenessAction::RankingStallCleared),
+        "ranking stall clears as soon as a snapshot arrives");
+    context.Check(monitor.last_ranking_stall_duration() >= seconds{3},
+                  "measured ranking stall duration is reported for diagnostics");
 }
 
 void TestRestartCooldown(TestContext& context) {
@@ -3573,6 +3619,7 @@ void TestCollectorDownRestart(TestContext& context) {
 int Run() {
     TestContext context;
     TestCollectorStallEscalation(context);
+    TestRankingStallRestartsWhileTicksContinue(context);
     TestRestartCooldown(context);
     TestEtwInactiveRestart(context);
     TestNoFalsePositivesWithoutStream(context);

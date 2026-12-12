@@ -320,6 +320,70 @@ void CheckJsonMessageEncoders(TestContext& context) {
                   "ShutdownRequest round trips with exact fields");
 }
 
+void CheckRankingPayloadFit(TestContext& context) {
+    RankingSnapshotMessage small{
+        .seq = 7U,
+        .monotonic_ms = 1000U,
+        .status = "Ready",
+        .total_rate = {.download_bytes_per_sec = 100U, .upload_bytes_per_sec = 50U},
+        .applications = {{.id = "executable:C:\\Apps\\vm.exe",
+                          .executable_path = R"(C:\Apps\vm.exe)",
+                          .display_name = "vm.exe",
+                          .icon_key = R"(C:\Apps\vm.exe)",
+                          .download_bytes_per_sec = 100U,
+                          .upload_bytes_per_sec = 50U}}};
+    const auto unchanged = nfm::ipc::FitRankingSnapshotPayload(small);
+    context.Check(unchanged.dropped_applications == 0U &&
+                      unchanged.snapshot.applications.size() == 1U,
+                  "a snapshot under the payload cap is published unchanged");
+
+    RankingSnapshotMessage oversized{
+        .seq = 8U,
+        .monotonic_ms = 2000U,
+        .status = "Ready",
+        .total_rate = {.download_bytes_per_sec = 1024U, .upload_bytes_per_sec = 512U},
+    };
+    oversized.applications.reserve(2'000U);
+    for (std::size_t index = 0U; index < 2'000U; ++index) {
+        const std::string path = R"(C:\Program Files\Vendor\Application)" + std::to_string(index) +
+                                 R"(\application.exe)";
+        oversized.applications.push_back(nfm::ipc::RankingApplication{
+            .id = "executable:" + path,
+            .executable_path = path,
+            .display_name = "application" + std::to_string(index) + ".exe",
+            .icon_key = path,
+            .download_bytes_per_sec = index,
+            .upload_bytes_per_sec = index,
+            .total_download_bytes = index * 100U,
+            .total_upload_bytes = index * 10U,
+        });
+    }
+    oversized.applications.push_back(nfm::ipc::RankingApplication{
+        .id = "collector:other",
+        .executable_path = {},
+        .display_name = "Other",
+        .icon_key = {},
+    });
+
+    context.Check(!nfm::ipc::EncodeRankingSnapshot(oversized).ok(),
+                  "the oversized ranking snapshot really exceeds the payload cap");
+    const auto fitted = nfm::ipc::FitRankingSnapshotPayload(oversized);
+    context.Check(fitted.dropped_applications > 0U,
+                  "an oversized ranking snapshot is reduced instead of dropped");
+    context.Check(nfm::ipc::EncodeRankingSnapshot(fitted.snapshot).ok(),
+                  "the fitted ranking snapshot encodes within the payload cap");
+    context.Check(fitted.snapshot.total_rate == oversized.total_rate &&
+                      fitted.snapshot.seq == oversized.seq &&
+                      fitted.snapshot.status == oversized.status,
+                  "payload fitting preserves sequence, status, and totals");
+    context.Check(!fitted.snapshot.applications.empty() &&
+                      fitted.snapshot.applications.front().id == oversized.applications.front().id,
+                  "payload fitting keeps the ranked prefix first");
+    context.Check(std::ranges::any_of(fitted.snapshot.applications,
+                                      [](const auto& app) { return app.id == "collector:other"; }),
+                  "payload fitting keeps the collector buckets");
+}
+
 void CheckFixturesLoadedAndValidated(TestContext& context) {
     std::filesystem::path fixture_path;
     auto current = std::filesystem::current_path();
@@ -422,6 +486,7 @@ int Run() {
     CheckStreamingParse(context);
     CheckHeaderRejections(context);
     CheckJsonMessageEncoders(context);
+    CheckRankingPayloadFit(context);
     CheckFixturesLoadedAndValidated(context);
     return context.failures();
 }

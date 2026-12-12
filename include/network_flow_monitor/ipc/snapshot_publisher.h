@@ -7,6 +7,7 @@
 #include "network_flow_monitor/ranking/ranking_engine.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -49,8 +50,16 @@ enum class PublisherError : std::uint8_t {
     UptimeOverflow,
 };
 
+enum class PublisherNotice : std::uint8_t {
+    None,
+    RankingPayloadReduced,
+    RankingPayloadRecovered,
+};
+
 struct PublisherResult {
     PublisherError error{PublisherError::None};
+    PublisherNotice notice{PublisherNotice::None};
+    std::size_t dropped_applications{};
 
     [[nodiscard]] bool ok() const noexcept {
         return error == PublisherError::None;
@@ -112,6 +121,7 @@ class SnapshotPublisher final : public ClientSessionObserver {
     std::deque<RateSample> rate_samples_;
     std::uint64_t tick_sequence_{};
     std::uint64_t snapshot_sequence_{};
+    bool ranking_payload_overflow_logged_{};
     PublisherError pending_error_{PublisherError::None};
     mutable std::mutex mutex_;
 };

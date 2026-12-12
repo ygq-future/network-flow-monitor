@@ -2,6 +2,7 @@
 
 #include "network_flow_monitor/collector/collector_health.h"
 #include "network_flow_monitor/config/app_config.h"
+#include "network_flow_monitor/ipc/frame_codec.h"
 
 #include <algorithm>
 #include <chrono>
@@ -162,6 +163,7 @@ std::optional<std::chrono::steady_clock::time_point> SnapshotPublisher::next_dea
 PublisherResult SnapshotPublisher::RunDue(std::chrono::steady_clock::time_point now) noexcept {
     try {
         const std::scoped_lock lock{mutex_};
+        PublisherResult result{};
         if (pending_error_ != PublisherError::None) {
             const auto error = pending_error_;
             pending_error_ = PublisherError::None;
@@ -359,7 +361,17 @@ PublisherResult SnapshotPublisher::RunDue(std::chrono::steady_clock::time_point 
                 }
             }
 
-            const auto pub_result = server_->PublishRankingSnapshot(snapshot);
+            const auto fitted = FitRankingSnapshotPayload(std::move(snapshot));
+            if (fitted.dropped_applications > 0U && !ranking_payload_overflow_logged_) {
+                ranking_payload_overflow_logged_ = true;
+                result.notice = PublisherNotice::RankingPayloadReduced;
+                result.dropped_applications = fitted.dropped_applications;
+            } else if (fitted.dropped_applications == 0U && ranking_payload_overflow_logged_) {
+                ranking_payload_overflow_logged_ = false;
+                result.notice = PublisherNotice::RankingPayloadRecovered;
+            }
+
+            const auto pub_result = server_->PublishRankingSnapshot(fitted.snapshot);
             if (!pub_result.ok()) {
                 return PublisherFailure(PublisherError::ServerFailed);
             }
@@ -385,7 +397,7 @@ PublisherResult SnapshotPublisher::RunDue(std::chrono::steady_clock::time_point 
             last_snapshot_run_ = now;
         }
 
-        return {};
+        return result;
     } catch (...) {
         return PublisherFailure(PublisherError::CaptureFailed);
     }

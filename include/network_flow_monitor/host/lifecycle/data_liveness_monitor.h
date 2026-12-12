@@ -13,14 +13,21 @@ namespace nfm::host::lifecycle {
 enum class DataLivenessAction : std::uint8_t {
     CollectorStallDetected,
     CollectorStallCleared,
+    RankingStallDetected,
+    RankingStallCleared,
     CollectorUnavailable,
     CollectorRestartRequested,
+    RankingStallRestartRequested,
 };
 
 struct DataLivenessPolicy {
     // Collector: a 250 ms tick / 1 s ranking stream must keep advancing.
     std::chrono::milliseconds collector_stall_log{3000};
     std::chrono::milliseconds collector_stall_restart{10000};
+    // The ranking snapshot is a separate 1 Hz stream on the same pipe. It can stop while traffic
+    // ticks keep the stream alive, freezing the monitor panel and the taskbar rates.
+    std::chrono::milliseconds ranking_stall_log{3000};
+    std::chrono::milliseconds ranking_stall_restart{10000};
     // No streaming collector at all while one is expected (crash, refused elevation, wedged start).
     std::chrono::milliseconds collector_down_restart{10000};
     // The collector itself reports ETW inactivity through the status frame.
@@ -35,6 +42,8 @@ struct DataLivenessObservation {
     bool collector_streaming{false};
     // Monotonic count of traffic frames accepted from the collector.
     std::uint64_t frames_received{0};
+    // Monotonic count of ranking snapshots accepted from the collector.
+    std::uint64_t ranking_frames_received{0};
     // Last collector status reported an active ETW session.
     bool etw_active{true};
     // The host still needs traffic data (it is not shutting down), so a missing collector is a
@@ -54,6 +63,7 @@ class DataLivenessMonitor {
 
     // Frame age measured during the latest observation, for the host's log line.
     [[nodiscard]] std::chrono::milliseconds last_stall_duration() const noexcept;
+    [[nodiscard]] std::chrono::milliseconds last_ranking_stall_duration() const noexcept;
 
   private:
     [[nodiscard]] bool CollectorRecoveryAllowed(
@@ -61,11 +71,16 @@ class DataLivenessMonitor {
 
     DataLivenessPolicy policy_;
     std::optional<std::chrono::steady_clock::time_point> last_frame_at_;
+    std::optional<std::chrono::steady_clock::time_point> last_ranking_frame_at_;
     std::chrono::milliseconds last_stall_duration_{0};
+    std::chrono::milliseconds last_ranking_stall_duration_{0};
     std::uint64_t last_frames_received_{0};
+    std::uint64_t last_ranking_frames_received_{0};
     bool collector_streaming_{false};
     bool collector_stall_logged_{false};
     bool collector_restart_issued_{false};
+    bool ranking_stall_logged_{false};
+    bool ranking_restart_issued_{false};
     std::optional<std::chrono::steady_clock::time_point> collector_recovery_at_;
 
     bool etw_seen_active_{false};

@@ -24,6 +24,16 @@ namespace nfm::ipc {
 [[nodiscard]] MessageDecodeResult<RankingSnapshotMessage> DecodeRankingSnapshot(
     std::span<const std::byte> payload_or_frame);
 
+struct RankingPayloadFit {
+    RankingSnapshotMessage snapshot;
+    std::size_t dropped_applications{};
+};
+
+// Reduces the application list to the longest ranked prefix plus the collector buckets that still
+// fits the 256 KiB Protocol V1 payload cap. A snapshot that cannot be encoded must never be
+// silently discarded: ticks would keep flowing while every ranking consumer froze.
+[[nodiscard]] RankingPayloadFit FitRankingSnapshotPayload(RankingSnapshotMessage snapshot);
+
 [[nodiscard]] FrameEncodeResult EncodeCollectorStatus(const CollectorStatusMessage& message);
 [[nodiscard]] MessageDecodeResult<CollectorStatusMessage> DecodeCollectorStatus(
     std::span<const std::byte> payload_or_frame);

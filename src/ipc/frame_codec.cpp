@@ -371,6 +371,67 @@ FrameEncodeResult EncodeRankingSnapshot(const RankingSnapshotMessage& message) {
     return MakeFrameFromDoc(MessageType::RankingSnapshot, doc.get());
 }
 
+namespace {
+
+bool IsCollectorBucketId(std::string_view id) noexcept {
+    return id.starts_with("collector:");
+}
+
+[[nodiscard]] RankingSnapshotMessage RankingCandidate(const RankingSnapshotMessage& source,
+                                                      std::size_t ranked_prefix) {
+    RankingSnapshotMessage candidate{
+        .seq = source.seq,
+        .monotonic_ms = source.monotonic_ms,
+        .status = source.status,
+        .total_rate = source.total_rate,
+    };
+    candidate.applications.reserve(std::min(source.applications.size(), ranked_prefix + 2U));
+    for (std::size_t index = 0U; index < source.applications.size(); ++index) {
+        const auto& application = source.applications[index];
+        if (index < ranked_prefix || IsCollectorBucketId(application.id)) {
+            candidate.applications.push_back(application);
+        }
+    }
+    return candidate;
+}
+
+[[nodiscard]] bool Encodes(const RankingSnapshotMessage& snapshot) {
+    return EncodeRankingSnapshot(snapshot).ok();
+}
+
+} // namespace
+
+RankingPayloadFit FitRankingSnapshotPayload(RankingSnapshotMessage snapshot) {
+    if (Encodes(snapshot)) {
+        return {.snapshot = std::move(snapshot), .dropped_applications = 0U};
+    }
+
+    const std::size_t total = snapshot.applications.size();
+    // Adding applications can only grow the encoded frame, so the longest ranked prefix that still
+    // fits is found by binary search. The ranked order places the highest rates first, which are
+    // the rows the monitor panel actually renders.
+    std::size_t low = 0U;
+    std::size_t high = total;
+    while (low < high) {
+        const std::size_t middle = low + ((high - low + 1U) / 2U);
+        if (Encodes(RankingCandidate(snapshot, middle))) {
+            low = middle;
+        } else {
+            high = middle - 1U;
+        }
+    }
+
+    RankingSnapshotMessage fitted = RankingCandidate(snapshot, low);
+    std::size_t dropped = total - fitted.applications.size();
+    if (!Encodes(fitted)) {
+        // Even the collector buckets alone are too large; preserve totals and status so live
+        // consumers still advance while the payload problem is reported.
+        fitted.applications.clear();
+        dropped = total;
+    }
+    return {.snapshot = std::move(fitted), .dropped_applications = dropped};
+}
+
 MessageDecodeResult<RankingSnapshotMessage> DecodeRankingSnapshot(
     std::span<const std::byte> payload_or_frame) {
     const auto payload = ExtractPayload(payload_or_frame);

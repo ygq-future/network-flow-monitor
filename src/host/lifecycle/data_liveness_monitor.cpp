@@ -13,6 +13,10 @@ std::chrono::milliseconds DataLivenessMonitor::last_stall_duration() const noexc
     return last_stall_duration_;
 }
 
+std::chrono::milliseconds DataLivenessMonitor::last_ranking_stall_duration() const noexcept {
+    return last_ranking_stall_duration_;
+}
+
 bool DataLivenessMonitor::CollectorRecoveryAllowed(Clock::time_point now) const noexcept {
     if (!collector_recovery_at_.has_value()) {
         return true;
@@ -30,8 +34,11 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
     if (observation.collector_streaming && !collector_streaming_) {
         // A new stream starts: judge stalls from this moment instead of the previous session.
         last_frame_at_ = now;
+        last_ranking_frame_at_ = now;
         collector_stall_logged_ = false;
         collector_restart_issued_ = false;
+        ranking_stall_logged_ = false;
+        ranking_restart_issued_ = false;
         etw_seen_active_ = false;
         etw_inactive_since_.reset();
     }
@@ -49,6 +56,18 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
             actions.push_back(DataLivenessAction::CollectorStallCleared);
             collector_stall_logged_ = false;
             collector_restart_issued_ = false;
+        }
+    }
+
+    const bool ranking_advanced =
+        observation.ranking_frames_received > last_ranking_frames_received_;
+    last_ranking_frames_received_ = observation.ranking_frames_received;
+    if (ranking_advanced) {
+        last_ranking_frame_at_ = now;
+        if (ranking_stall_logged_) {
+            actions.push_back(DataLivenessAction::RankingStallCleared);
+            ranking_stall_logged_ = false;
+            ranking_restart_issued_ = false;
         }
     }
 
@@ -73,6 +92,30 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
             collector_recovery_at_ = now;
         }
 
+        // Ticks and ranking snapshots share the pipe but are independent cadences: when only the
+        // ranking stream stops, the monitor panel and taskbar rates freeze at their last values
+        // while the capsule keeps animating, and the traffic-frame stall above stays silent.
+        if (frame_age < policy_.collector_stall_log) {
+            if (!last_ranking_frame_at_.has_value()) {
+                last_ranking_frame_at_ = now;
+            }
+            const auto ranking_age = now - *last_ranking_frame_at_;
+            if (ranking_age >= policy_.ranking_stall_log) {
+                last_ranking_stall_duration_ =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(ranking_age);
+            }
+            if (ranking_age >= policy_.ranking_stall_log && !ranking_stall_logged_) {
+                actions.push_back(DataLivenessAction::RankingStallDetected);
+                ranking_stall_logged_ = true;
+            }
+            if (ranking_age >= policy_.ranking_stall_restart && !ranking_restart_issued_ &&
+                CollectorRecoveryAllowed(now)) {
+                actions.push_back(DataLivenessAction::RankingStallRestartRequested);
+                ranking_restart_issued_ = true;
+                collector_recovery_at_ = now;
+            }
+        }
+
         // The collector names its own ETW failures through the status frame; a sustained
         // "inactive" report means the stream is alive but the pipeline behind it is not.
         if (observation.etw_active) {
@@ -92,6 +135,8 @@ std::vector<DataLivenessAction> DataLivenessMonitor::Observe(
     } else {
         collector_stall_logged_ = false;
         collector_restart_issued_ = false;
+        ranking_stall_logged_ = false;
+        ranking_restart_issued_ = false;
         etw_inactive_since_.reset();
         // A missing collector is a fault only while the host still needs traffic data. The
         // process-exit path relies on this to recover without a manual app restart.

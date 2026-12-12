@@ -400,6 +400,17 @@ ranking::CounterSnapshot WindowsEtwSession::MakeSnapshot(
     return core_.MakeSnapshot(captured_at);
 }
 
+void WindowsEtwSession::AdvanceWatermarkToWallClock() noexcept {
+    FILETIME file_time{};
+    ::GetSystemTimePreciseAsFileTime(&file_time);
+    const auto watermark = process::FileTimeToTraceTimePoint(file_time);
+    if (!watermark.has_value()) {
+        return;
+    }
+    std::scoped_lock lock{core_mutex_};
+    static_cast<void>(core_.AdvanceWatermark(*watermark));
+}
+
 void WINAPI WindowsEtwSession::EventRecordCallback(PEVENT_RECORD record) noexcept {
     if (record == nullptr || record->UserContext == nullptr) {
         return;
@@ -490,18 +501,13 @@ void WindowsEtwSession::OnEvent(const EVENT_RECORD& record) noexcept {
 
 ULONG WindowsEtwSession::OnBuffer(const EVENT_TRACE_LOGFILEW& logfile) noexcept {
     try {
-        ULARGE_INTEGER ticks{};
-        ticks.QuadPart = static_cast<ULONGLONG>(logfile.CurrentTime);
-        FILETIME file_time{.dwLowDateTime = ticks.LowPart, .dwHighDateTime = ticks.HighPart};
-        if (const auto watermark = process::FileTimeToTraceTimePoint(file_time);
-            watermark.has_value()) {
-            std::scoped_lock lock{core_mutex_};
-            static_cast<void>(core_.AdvanceWatermark(watermark.value()));
-            core_.UpdateEtwStatistics(
-                {.events_lost = logfile.EventsLost,
-                 .log_buffers_lost = latest_log_buffers_lost_.load(),
-                 .realtime_buffers_lost = latest_realtime_buffers_lost_.load()});
-        }
+        // EVENT_TRACE_LOGFILE::CurrentTime stays 0 for realtime consumption, so retention must be
+        // driven by the wall clock instead of the trace clock.
+        AdvanceWatermarkToWallClock();
+        std::scoped_lock lock{core_mutex_};
+        core_.UpdateEtwStatistics({.events_lost = logfile.EventsLost,
+                                   .log_buffers_lost = latest_log_buffers_lost_.load(),
+                                   .realtime_buffers_lost = latest_realtime_buffers_lost_.load()});
     } catch (...) {
         fatal_callback_.store(true);
         std::scoped_lock lock{core_mutex_};

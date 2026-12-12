@@ -1,7 +1,10 @@
 #include "network_flow_monitor/collector/collector_host.h"
 
+#include "network_flow_monitor/collector/collector_log.h"
+
 #include <algorithm>
 #include <chrono>
+#include <string>
 #include <thread>
 
 namespace nfm::collector {
@@ -86,6 +89,16 @@ CollectorHostResult CollectorHost::Run(const std::stop_token& stop_token) noexce
             const auto published = publisher_->RunDue(std::chrono::steady_clock::now());
             if (!published.ok()) {
                 last_error_ = CollectorHostError::PublisherFailed;
+            } else if (published.notice == ipc::PublisherNotice::RankingPayloadReduced) {
+                WriteCollectorLog(
+                    CollectorLogSeverity::Error,
+                    "Ranking snapshot exceeded the 256 KiB IPC payload cap; dropped " +
+                        std::to_string(published.dropped_applications) +
+                        " application(s) so ticks keep flowing (retention watermark=" +
+                        "wall clock)");
+            } else if (published.notice == ipc::PublisherNotice::RankingPayloadRecovered) {
+                WriteCollectorLog(CollectorLogSeverity::Info,
+                                  "Ranking snapshot payload is back within the 256 KiB cap");
             }
         }
         return {};

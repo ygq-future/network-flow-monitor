@@ -183,6 +183,10 @@ CollectorCoreResult CollectorCore::AdvanceWatermark(process::TraceTimePoint wate
     if (IsFailed()) {
         return {.error = CollectorCoreError::CollectorFailed};
     }
+    if (last_watermark_.has_value() && watermark < *last_watermark_) {
+        return {};
+    }
+    last_watermark_ = watermark;
     const auto advanced = process_tracker_.AdvanceWatermark(watermark);
     if (advanced != process::ProcessTrackerError::None) {
         RecordLifecycleError(advanced);

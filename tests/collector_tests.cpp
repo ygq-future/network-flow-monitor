@@ -1308,6 +1308,13 @@ void CheckCollectorWatermarkPrunesAccumulator(TestContext& context) {
                   "collector watermark prunes expired dynamic entry");
     context.Check(Find(snapshot, nfm::collector::kUnattributedApplicationId) != nullptr,
                   "collector watermark preserves fixed unattributed entry");
+
+    // A clock that steps backwards must not resurrect expired entries or fail the collector.
+    context.Check(core.AdvanceWatermark(At(0ms)).ok(),
+                  "a backwards wall clock is ignored instead of failing the collector");
+    snapshot = core.MakeSnapshot({});
+    context.Check(Find(snapshot, "executable:C:\\Apps\\other.exe") == nullptr,
+                  "backwards watermark keeps the pruned entry retired");
 }
 
 } // namespace

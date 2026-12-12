@@ -36,6 +36,9 @@ constexpr auto kDeliveryCheckInterval = std::chrono::seconds{5};
 } // namespace
 
 ipc::CaptureResult EtwSnapshotProvider::Capture() noexcept {
+    // Capture runs four times per second and therefore keeps retention current even when ETW is
+    // idle and delivers no buffers.
+    session_->AdvanceWatermarkToWallClock();
     const auto flushed = session_->FlushAndQuery();
     if (!flushed.ok()) {
         if (!capture_failing_) {

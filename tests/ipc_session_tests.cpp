@@ -525,6 +525,7 @@ using nfm::ipc::MessageType;
 using nfm::ipc::NamedPipeConnection;
 using nfm::ipc::PipeIoResult;
 using nfm::ipc::PublisherError;
+using nfm::ipc::PublisherNotice;
 using nfm::ipc::SnapshotProvider;
 using nfm::ipc::SnapshotPublisher;
 using nfm::ipc::WindowsPipeTransportFactory;
@@ -630,6 +631,17 @@ class FakeProvider final : public SnapshotProvider {
                 .metadata = {.display_name = "Test", .icon_key = "path/test.exe"},
                 .upload_bytes = ul,
                 .download_bytes = dl});
+            snapshot.applications.reserve(extra_applications + 1U);
+            for (std::size_t index = 0; index < extra_applications; ++index) {
+                const std::string path = "C:\\Apps\\generated_" + std::to_string(index) +
+                                         "\\application-with-a-long-path.exe";
+                snapshot.applications.push_back(ApplicationCounters{
+                    .id = "executable:" + path,
+                    .metadata = {.display_name = "generated_" + std::to_string(index) + ".exe",
+                                 .icon_key = path},
+                    .upload_bytes = 1U,
+                    .download_bytes = 1U});
+            }
             return {.capture = CollectorCapture{.health = {}, .counters = std::move(snapshot)}};
         } catch (...) {
             return {.error = CaptureError::CollectorFailed, .capture = {}};
@@ -641,6 +653,7 @@ class FakeProvider final : public SnapshotProvider {
     std::chrono::steady_clock::time_point capture_time = std::chrono::steady_clock::now();
     std::optional<std::uint64_t> custom_upload;
     std::optional<std::uint64_t> custom_download;
+    std::size_t extra_applications{};
 };
 
 void CheckScheduler(TestContext& context) {
@@ -690,6 +703,37 @@ void CheckFailures(TestContext& context) {
     context.Check(publisher.RunDue(now).error == PublisherError::CaptureFailed,
                   "provider failure is surfaced without a fabricated snapshot");
     context.Check(server.Stop().ok(), "failure test server stops");
+}
+
+void CheckPublisherPayloadNotice(TestContext& context) {
+    WindowsPipeTransportFactory factory;
+    IpcServer server{"cinst_payload", Principal(), factory};
+    context.Check(server.Start().ok(), "payload test server starts");
+    const auto started = std::chrono::steady_clock::now() - 10s;
+    FakeProvider provider;
+    provider.capture_time = started + 10s;
+    provider.extra_applications = 2'000U;
+    SnapshotPublisher publisher{"cinst_payload", started, provider, server};
+    publisher.ClientConnected(
+        1U, HelloMessage{.client_pid = 100U, .protocol_version = 1U, .client_name = "C1"});
+
+    const auto reduced = publisher.RunDue(started + 10s);
+    context.Check(reduced.ok() && reduced.notice == PublisherNotice::RankingPayloadReduced &&
+                      reduced.dropped_applications > 0U,
+                  "an oversized ranking snapshot reports a one-shot payload reduction");
+
+    const auto still_reduced = publisher.RunDue(started + 10s + 250ms);
+    context.Check(still_reduced.ok() && still_reduced.notice == PublisherNotice::None,
+                  "the payload reduction is not reported again while it continues");
+
+    provider.capture_time = started + 11s;
+    provider.extra_applications = 0U;
+    const auto recovered = publisher.RunDue(started + 11s);
+    context.Check(recovered.ok() && recovered.notice == PublisherNotice::RankingPayloadRecovered,
+                  "the payload recovery is reported once the snapshot fits again");
+
+    publisher.ClientDisconnected(1U);
+    context.Check(server.Stop().ok(), "payload test server stops");
 }
 
 void CheckRankingAndCollectorStatusPublishing(TestContext& context) {
@@ -839,6 +883,7 @@ int Run() {
     TestContext context;
     CheckScheduler(context);
     CheckFailures(context);
+    CheckPublisherPayloadNotice(context);
     CheckRankingAndCollectorStatusPublishing(context);
     if (context.failures != 0) {
         std::cerr << context.failures << " publisher test failure(s)\n";

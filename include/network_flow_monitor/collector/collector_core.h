@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace nfm::collector {
@@ -94,6 +95,9 @@ class CollectorCore {
     ProcessProbe& process_probe_;
     process::ProcessTracker process_tracker_;
     ranking::ApplicationAccumulator accumulator_;
+    // Wall clocks can step backwards (NTP correction); retention must only ever move forward, so
+    // a backwards observation is ignored instead of failing the collector.
+    std::optional<process::TraceTimePoint> last_watermark_;
     CollectorHealth health_;
     EtwSessionStatistics etw_statistics_;
 };

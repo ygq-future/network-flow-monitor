@@ -249,6 +249,9 @@ class ProductHost : public platform::IWindowEventListener,
     std::uint64_t last_logged_dropped_packets_{0};
     // Traffic-pipeline liveness: frames accepted from the collector.
     std::atomic<std::uint64_t> frames_received_{0};
+    // Ranking snapshots are a separate 1 Hz stream; ticks staying alive must not hide a ranking
+    // stall that freezes the monitor panel and taskbar rates.
+    std::atomic<std::uint64_t> ranking_frames_received_{0};
     lifecycle::DataLivenessMonitor liveness_monitor_;
 };
 } // namespace nfm::host::app

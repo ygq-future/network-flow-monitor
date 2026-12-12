@@ -58,6 +58,15 @@ bool IsValid(DockSide value) noexcept {
     return false;
 }
 
+bool IsValid(CapsuleRateMapping value) noexcept {
+    switch (value) {
+    case CapsuleRateMapping::Linear:
+    case CapsuleRateMapping::Logarithmic:
+        return true;
+    }
+    return false;
+}
+
 bool IsValid(LogLevel value) noexcept {
     switch (value) {
     case LogLevel::Off:
@@ -128,6 +137,9 @@ ConfigValidationResult ValidateAppConfig(const AppConfig& config) {
     }
     if (!IsValid(config.floating.anchor_side)) {
         AddEnumIssue(result, "floating.anchor_side");
+    }
+    if (!IsValid(config.floating.capsule_rate_mapping)) {
+        AddEnumIssue(result, "floating.capsule_rate_mapping");
     }
     if (!IsValid(config.diagnostics.log_level)) {
         AddEnumIssue(result, "diagnostics.log_level");

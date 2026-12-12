@@ -101,6 +101,7 @@ class AnimatedFloat {
 };
 
 inline constexpr double kMaxReferenceRateBytesPerSec = 100.0 * 1024.0 * 1024.0;
+inline constexpr double kCapsuleLinearReferenceBytesPerSec = 10.0 * 1024.0 * 1024.0;
 inline constexpr double kMinVisibleFillPercent = 3.0;
 inline constexpr double kBaseSensitivityFloorBytesPerSec = 10.0 * 1024.0;
 inline constexpr double kRateCurveExponent = 3.0;
@@ -116,6 +117,7 @@ struct CapsuleRateSample {
 struct RateFillInput {
     double bytes_per_sec{0.0};
     double reference_ceiling_bytes_per_sec{kMaxReferenceRateBytesPerSec};
+    config::CapsuleRateMapping mapping{config::CapsuleRateMapping::Logarithmic};
 };
 
 [[nodiscard]] double smooth_capsule_rate(CapsuleRateSample input) noexcept;

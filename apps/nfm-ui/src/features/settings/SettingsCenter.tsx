@@ -806,6 +806,17 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ initialTab = 'ge
                   }
                 />
                 <SettingsRow
+                  label={t.settings.capsuleRateMapping}
+                  description={t.settings.capsuleRateMappingDesc}
+                  control={
+                    <Toggle
+                      checked={(config.capsule.rateMapping ?? 'logarithmic') === 'logarithmic'}
+                      onChange={val => handleUpdate('floating.capsule_rate_mapping', val ? 'logarithmic' : 'linear')}
+                      ariaLabel={t.settings.capsuleRateMapping}
+                    />
+                  }
+                />
+                <SettingsRow
                   label={t.settings.capsuleWidth}
                   description={t.settings.capsuleWidthDesc}
                   control={

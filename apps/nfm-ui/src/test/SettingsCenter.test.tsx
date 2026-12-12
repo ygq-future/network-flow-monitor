@@ -49,6 +49,7 @@ describe('SettingsCenter', () => {
     expect(screen.getByText('Capsule Width')).toBeInTheDocument()
     expect(screen.getByText('Capsule Height')).toBeInTheDocument()
     expect(screen.getByText('End Rounding')).toBeInTheDocument()
+    expect(screen.getByText('Logarithmic Rate Response')).toBeInTheDocument()
     expect(screen.getByText('Hover Expand Delay')).toBeInTheDocument()
     expect(screen.getByText('Dismiss Delay')).toBeInTheDocument()
     expect(screen.getByText('Capsule Rate Colors')).toBeInTheDocument()
@@ -122,6 +123,14 @@ describe('SettingsCenter', () => {
     expect(spySend).toHaveBeenCalledWith('updateSetting', {
       key: 'floating.hide_capsule_when_fullscreen',
       value: true,
+    })
+
+    // Toggle capsule rate response from logarithmic to linear
+    const rateMappingToggle = screen.getByRole('switch', { name: /Logarithmic Rate Response/i })
+    fireEvent.click(rateMappingToggle)
+    expect(spySend).toHaveBeenCalledWith('updateSetting', {
+      key: 'floating.capsule_rate_mapping',
+      value: 'linear',
     })
   })
 

@@ -120,6 +120,7 @@ export const defaultMockConfigChanged: ConfigChangedDto = {
       heightDip: 64,
       endRoundingDip: 5,
       effectiveEndRoundingDip: 5,
+      rateMapping: 'logarithmic',
       hoverDelayMs: 350,
       anchorSide: 'right',
       anchorMonitorId: '',
@@ -471,6 +472,12 @@ export class MockBridge extends NativeBridge {
     ) {
       cfg.capsule.endRoundingDip = Number(value)
       cfg.capsule.effectiveEndRoundingDip = Math.min(cfg.capsule.endRoundingDip, Math.floor(cfg.capsule.widthDip / 2))
+    } else if (
+      key === 'floating.capsule_rate_mapping' ||
+      key === 'capsule.rateMapping' ||
+      key === 'capsuleRateMapping'
+    ) {
+      cfg.capsule.rateMapping = value === 'linear' ? 'linear' : 'logarithmic'
     } else if (key === 'interaction.hover_delay_ms' || key === 'capsule.hoverDelayMs' || key === 'hoverDelayMs') {
       cfg.capsule.hoverDelayMs = Number(value)
     } else if (key === 'floating.anchor_side' || key === 'capsule.anchorSide' || key === 'anchorSide') {

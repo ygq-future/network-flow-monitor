@@ -135,7 +135,7 @@ NetworkFlowMonitor/
 - Collector lifecycle probe (`tools/portable-acceptance.ps1` run as Administrator) confirms clean startup, stop-event termination, exit code `0`, and removal of `NetworkFlowMonitor.SystemTrace` ETW session.
 
 ### 2. Surface & Interaction
-- **Dock Capsule**: Renders bidirectional logarithmic download/upload gradient fills, supports custom two-tone color presets, and respects `prefers-reduced-motion`.
+- **Dock Capsule**: Renders configurable linear or logarithmic bidirectional download/upload gradient fills, supports custom two-tone color presets, and respects `prefers-reduced-motion`.
 - **Hover & Click**: 350 ms hover or immediate click expands the 340 DIP Monitor Panel with smooth morphing transition; pointer leave collapses back after dismiss delay unless Pinned.
 - **Native Drag & Edge Snap**: Dragging capsule or panel header beyond `SM_CXDRAG`/`SM_CYDRAG` invokes smooth native system move and snaps to the left or right edge of the release monitor's work area (`rcWork`), preserving a 4 DIP margin for auto-hide taskbars.
 - **Fullscreen Yield**: Active fullscreen applications on the same monitor trigger click-through lock (`ignore_hover_when_fullscreen`) or capsule hiding (`hide_capsule_when_fullscreen`).

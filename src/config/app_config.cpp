@@ -35,6 +35,7 @@ AppConfig DefaultAppConfig() noexcept {
                 .capsule_width_dip = 10,
                 .capsule_height_dip = 64,
                 .capsule_end_rounding_dip = 5,
+                .capsule_rate_mapping = CapsuleRateMapping::Logarithmic,
                 .nfm_pinned = false,
                 .show_capsule_border = false,
                 .ignore_hover_when_fullscreen = true,

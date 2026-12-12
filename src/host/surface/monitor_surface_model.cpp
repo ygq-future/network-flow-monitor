@@ -16,7 +16,7 @@
 namespace nfm::host::surface {
 namespace {
 
-constexpr double kInitialPeakCeilingBytesPerSec = 10.0 * 1024.0 * 1024.0;
+constexpr double kInitialPeakCeilingBytesPerSec = kCapsuleLinearReferenceBytesPerSec;
 constexpr float kPanelExitUnmountMs = 280.0F;
 constexpr float kPanelEnterMorphMs = 320.0F;
 constexpr float kPanelEnterOpacityMs = 180.0F;
@@ -728,17 +728,22 @@ void MonitorSurfaceModel::sync_capsule_fill_tracks(bool immediate) noexcept {
     const bool connected = is_collector_connected();
     const double down_rate = connected ? smoothed_download_ : 0.0;
     const double up_rate = connected ? smoothed_upload_ : 0.0;
+    const bool linear = config_.floating.capsule_rate_mapping == config::CapsuleRateMapping::Linear;
+    const double reference_ceiling =
+        linear ? kCapsuleLinearReferenceBytesPerSec : capsule_peak_ceiling_;
 
     const auto target_down =
         static_cast<float>(calculate_rate_fill_percent(RateFillInput{
                                .bytes_per_sec = down_rate,
-                               .reference_ceiling_bytes_per_sec = capsule_peak_ceiling_,
+                               .reference_ceiling_bytes_per_sec = reference_ceiling,
+                               .mapping = config_.floating.capsule_rate_mapping,
                            }) *
                            0.5);
     const auto target_up =
         static_cast<float>(calculate_rate_fill_percent(RateFillInput{
                                .bytes_per_sec = up_rate,
-                               .reference_ceiling_bytes_per_sec = capsule_peak_ceiling_,
+                               .reference_ceiling_bytes_per_sec = reference_ceiling,
+                               .mapping = config_.floating.capsule_rate_mapping,
                            }) *
                            0.5);
 

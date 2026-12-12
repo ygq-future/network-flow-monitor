@@ -120,6 +120,8 @@ export const zhCN: TranslationSchema = {
     capsuleHeightDesc: '屏幕边缘胶囊高度 (DIP)',
     capsuleEndRounding: '端部圆润度',
     capsuleEndRoundingDesc: '胶囊两端圆角半径',
+    capsuleRateMapping: '对数网速响应',
+    capsuleRateMappingDesc: '开启：低速也能占用更多胶囊区域，非零流量最低保留 3% 填充；关闭：按 0–10 MB/s 线性映射。',
     effectiveRoundingNote: '上限为当前宽度一半',
     hoverDelay: '悬停展开延迟',
     hoverDelayDesc: '悬停胶囊至展开面板的响应时间',

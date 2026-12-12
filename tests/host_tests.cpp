@@ -476,6 +476,8 @@ void CheckNativeSerializers(TestContext& context) {
                   "contains capsule width config");
     context.Check(cfg_json.find("\"capsuleEndRounding\"") != std::string::npos,
                   "contains capsuleEndRounding schema");
+    context.Check(cfg_json.find("\"rateMapping\":\"logarithmic\"") != std::string::npos,
+                  "contains capsule rate mapping config");
     context.Check(cfg_json.find("\"schema\"") != std::string::npos, "contains schema metadata");
 
     const SurfaceChangedDto surface{
@@ -3690,6 +3692,27 @@ void TestCapsuleRateMappingParity(TestContext& context) {
     });
     context.Check(one_mb_pct > 25.0 && one_mb_pct < 40.0, "1 MB/s against 10 MB/s ceiling is ~1/3");
 
+    const double linear_half_pct = calculate_rate_fill_percent(RateFillInput{
+        .bytes_per_sec = 5.0 * 1024.0 * 1024.0,
+        .reference_ceiling_bytes_per_sec = kCapsuleLinearReferenceBytesPerSec,
+        .mapping = nfm::config::CapsuleRateMapping::Linear,
+    });
+    context.Check(std::fabs(linear_half_pct - 50.0) < 1e-6,
+                  "linear mapping fills half at half the ceiling");
+    const double linear_over_pct = calculate_rate_fill_percent(RateFillInput{
+        .bytes_per_sec = 20.0 * 1024.0 * 1024.0,
+        .reference_ceiling_bytes_per_sec = kCapsuleLinearReferenceBytesPerSec,
+        .mapping = nfm::config::CapsuleRateMapping::Linear,
+    });
+    context.Check(linear_over_pct == 100.0, "linear mapping clamps at full fill");
+    const double log_floor_pct = calculate_rate_fill_percent(RateFillInput{
+        .bytes_per_sec = 10.0 * 1024.0,
+        .reference_ceiling_bytes_per_sec = 10.0 * 1024.0 * 1024.0,
+        .mapping = nfm::config::CapsuleRateMapping::Logarithmic,
+    });
+    context.Check(std::fabs(log_floor_pct - kMinVisibleFillPercent) < 1e-6,
+                  "logarithmic mapping holds the low-rate floor");
+
     double smoothed = smooth_capsule_rate(
         CapsuleRateSample{.previous_smoothed_rate = 0.0, .raw_sample_rate = 100000.0});
     context.Check(smoothed == 80000.0, "attack alpha is 0.8");
@@ -3699,6 +3722,31 @@ void TestCapsuleRateMappingParity(TestContext& context) {
     context.Check(smooth_capsule_rate(CapsuleRateSample{.previous_smoothed_rate = 3000.0,
                                                         .raw_sample_rate = 0.0}) == 0.0,
                   "low decay snaps cleanly to 0");
+}
+
+void TestCapsuleFillMappingModes(TestContext& context) {
+    using namespace nfm::host::surface;
+    using namespace nfm::host::bridge;
+
+    const auto run_fill = [](nfm::config::CapsuleRateMapping mapping) {
+        MonitorSurfaceModel model;
+        nfm::config::AppConfig cfg{};
+        cfg.floating.capsule_rate_mapping = mapping;
+        model.set_config(cfg, SurfacePresentationOptions{});
+        model.on_collector_status(
+            CollectorStatusDto{.etw_session_active = true, .state = "Running"});
+        model.on_traffic_tick(TrafficTickDto{.seq = 1, .download_bytes_per_sec = 2'000'000});
+        static_cast<void>(model.advance(std::chrono::milliseconds{1000}));
+        return model.build_frame(DipSize{.width = 100.0F, .height = 80.0F})
+            .capsule.download_fill_percent;
+    };
+
+    const float linear_fill = run_fill(nfm::config::CapsuleRateMapping::Linear);
+    const float logarithmic_fill = run_fill(nfm::config::CapsuleRateMapping::Logarithmic);
+    context.Check(std::fabs(linear_fill - 8.0F) < 1.0F,
+                  "linear capsule fill uses the 10 MB/s reference");
+    context.Check(logarithmic_fill > linear_fill + 10.0F,
+                  "logarithmic capsule fill boosts a 2 MB/s sample above linear");
 }
 
 void TestPanelFlipOrderingAndHeightScaling(TestContext& context) {
@@ -4408,6 +4456,7 @@ int Run() {
     TestContext context;
     TestCubicBezierAndAnimatedFloat(context);
     TestCapsuleRateMappingParity(context);
+    TestCapsuleFillMappingModes(context);
     TestPanelFlipOrderingAndHeightScaling(context);
     TestPanelButtonInteractionAndCollapseUnmount(context);
     TestHeadlessNativeSurfaceRenderAndZeroPrewarmHost(context);

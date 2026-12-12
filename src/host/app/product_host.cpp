@@ -2295,6 +2295,23 @@ void ProductHost::on_update_setting(std::string_view key, std::string_view value
         } else {
             err_msg = "Expected integer for capsule_end_rounding_dip";
         }
+    } else if (key == "floating.capsule_rate_mapping" || key == "capsule.rateMapping" ||
+               key == "capsuleRateMapping") {
+        if (yyjson_is_str(val)) {
+            const std::string_view str = yyjson_get_str(val);
+            if (str == "linear") {
+                current_config_.floating.capsule_rate_mapping = config::CapsuleRateMapping::Linear;
+                updated = true;
+            } else if (str == "logarithmic") {
+                current_config_.floating.capsule_rate_mapping =
+                    config::CapsuleRateMapping::Logarithmic;
+                updated = true;
+            } else {
+                err_msg = "Invalid capsule_rate_mapping: " + std::string(str);
+            }
+        } else {
+            err_msg = "Expected string for capsule_rate_mapping";
+        }
     } else if (key == "interaction.hover_delay_ms" || key == "capsule.hoverDelayMs" ||
                key == "hoverDelayMs") {
         if (yyjson_is_int(val)) {

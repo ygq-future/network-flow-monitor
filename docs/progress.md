@@ -38,6 +38,11 @@
 - **排名快照容量保护**：排名快照超出 Protocol V1 256 KiB 上限时，按“排名前缀 + `collector:` 固定桶”截断并写入一次性采集器诊断，避免编码失败被 IPC 层静默忽略后仅剩流量节拍流动、面板与任务栏网速冻结。
 - **排名流独立存活检测**：`DataLivenessMonitor` 分别跟踪 `TrafficTick` 与 `RankingSnapshot`；仅排名流停止时记录 `Ranking snapshot stream stalled ...` 并在 10 秒后自动重启采集器，恢复后记录 cleared 事件。
 
+### 后续体验增强 — 胶囊网速映射模式
+
+- 胶囊填充新增 `floating.capsule_rate_mapping` 配置（`linear` / `logarithmic`），默认保持现有对数曲线。线性模式按 0–10 MB/s 映射并在 10 MB/s 封顶；对数模式提升低速占用，同时保留非零流量 3% 的最低填充与 10–100 MB/s 自适应参考上限。
+- 设置中心胶囊页新增“对数网速响应”开关，Host 原生渲染与 WebView2 `configChanged` 共享同一 `AppConfig`。
+
 ### 后续稳定性修复 — 设置中心冷启动卡死恢复
 
 - **根因**：冷启动的 WebView2 控制器在隐藏状态下先被请求 `TrySuspend`，随后才发起首次导航；挂起请求在导航开始后完成时，渲染进程停留在挂起态，而页面唯一的可见性唤醒点正是等待中的 `NavigationCompleted`，原生加载层因此可能永久停留在转圈状态。

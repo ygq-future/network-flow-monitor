@@ -121,6 +121,8 @@ export interface TranslationSchema {
     capsuleHeightDesc: string
     capsuleEndRounding: string
     capsuleEndRoundingDesc: string
+    capsuleRateMapping: string
+    capsuleRateMappingDesc: string
     effectiveRoundingNote: string
     hoverDelay: string
     hoverDelayDesc: string

@@ -40,7 +40,7 @@ nfm-collector.exe (Portable Companion, WIN32 subsystem)
 | **Portable Collector** | 便携采集器 | Companion C++ process capturing ETW events and exiting when the Host terminates. |
 | **Collection Session** | 采集会话 | A single run epoch of the Collector, uniquely identified by `collector_instance_id`. |
 | **Monitor Panel** | 监控面板 | 340 DIP desktop surface displaying total download/upload rates and Top N active applications. |
-| **Dock Capsule** | 贴边胶囊 | Compact edge-docked indicator showing logarithmic bidirectional traffic gradients; expands to Monitor Panel on hover or click. |
+| **Dock Capsule** | 贴边胶囊 | Compact edge-docked indicator showing configurable linear or logarithmic bidirectional traffic gradients; expands to Monitor Panel on hover or click. |
 | **Dock** | 贴边 | Snapping the floating surface to the left or right edge of the release monitor's work area (`rcWork`). |
 | **Pin** | 固定显示 | Persistent user preference preventing the Monitor Panel from collapsing back into the Dock Capsule on pointer leave. |
 | **Tray Only** | 仅托盘 | Surface state where both Capsule and Panel are hidden while tray icon and background collection remain active. |

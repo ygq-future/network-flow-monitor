@@ -122,6 +122,9 @@ export const enUS: TranslationSchema = {
     capsuleHeightDesc: 'Edge capsule height in DIP',
     capsuleEndRounding: 'End Rounding',
     capsuleEndRoundingDesc: 'Capsule corner radius',
+    capsuleRateMapping: 'Logarithmic Rate Response',
+    capsuleRateMappingDesc:
+      'On: low rates fill more of the capsule, with a 3% floor for non-zero traffic. Off: linear 0–10 MB/s mapping.',
     effectiveRoundingNote: 'Capped at half width',
     hoverDelay: 'Hover Expand Delay',
     hoverDelayDesc: 'Hover duration before opening monitor panel',

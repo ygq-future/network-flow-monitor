@@ -107,6 +107,7 @@ export interface CapsuleConfigDto {
   heightDip: number
   endRoundingDip: number
   effectiveEndRoundingDip: number
+  rateMapping?: 'linear' | 'logarithmic'
   hoverDelayMs: number
   anchorSide: 'left' | 'right'
   anchorMonitorId: string

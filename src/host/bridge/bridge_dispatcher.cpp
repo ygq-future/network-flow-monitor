@@ -114,6 +114,16 @@ const char* to_dock_side_str(config::DockSide side) noexcept {
     return "right";
 }
 
+const char* to_capsule_rate_mapping_str(config::CapsuleRateMapping mapping) noexcept {
+    switch (mapping) {
+    case config::CapsuleRateMapping::Linear:
+        return "linear";
+    case config::CapsuleRateMapping::Logarithmic:
+        return "logarithmic";
+    }
+    return "logarithmic";
+}
+
 const char* to_log_level_str(config::LogLevel level) noexcept {
     switch (level) {
     case config::LogLevel::Off:
@@ -588,6 +598,8 @@ std::string BridgeDispatcher::serialize_config_changed(const config::AppConfig& 
     yyjson_mut_obj_add_sint(doc.get(), cap, "heightDip", config.floating.capsule_height_dip);
     yyjson_mut_obj_add_sint(doc.get(), cap, "endRoundingDip",
                             config.floating.capsule_end_rounding_dip);
+    yyjson_mut_obj_add_str(doc.get(), cap, "rateMapping",
+                           to_capsule_rate_mapping_str(config.floating.capsule_rate_mapping));
     yyjson_mut_obj_add_sint(doc.get(), cap, "effectiveEndRoundingDip",
                             config::EffectiveCapsuleEndRoundingDip(config.floating));
     yyjson_mut_obj_add_sint(doc.get(), cap, "hoverDelayMs", config.interaction.hover_delay.count());

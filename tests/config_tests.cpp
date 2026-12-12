@@ -87,6 +87,9 @@ void CheckDefaults(TestContext& context) {
     context.Check(config.floating.capsule_width_dip == 10, "default capsule width");
     context.Check(config.floating.capsule_height_dip == 64, "default capsule height");
     context.Check(config.floating.capsule_end_rounding_dip == 5, "default capsule end rounding");
+    context.Check(config.floating.capsule_rate_mapping ==
+                      nfm::config::CapsuleRateMapping::Logarithmic,
+                  "default capsule rate mapping is logarithmic");
     context.Check(nfm::config::EffectiveCapsuleEndRoundingDip(config.floating) == 5,
                   "default effective capsule end rounding");
     context.Check(config.appearance.language == nfm::config::LanguageMode::English,
@@ -375,6 +378,19 @@ void CheckEnums(TestContext& context) {
     context.CheckError(R"json({"schema_version":2,"display":{"speed_unit":"packets"}})json",
                        ConfigDocumentKind::User, ConfigLoadStatus::Damaged,
                        ConfigErrorCode::InvalidEnum, "display.speed_unit", "invalid enum");
+
+    constexpr std::array capsule_rate_mappings{"linear", "logarithmic"};
+    for (const auto* value : capsule_rate_mappings) {
+        const auto json =
+            std::string{R"json({"schema_version":2,"floating":{"capsule_rate_mapping":")json"} +
+            value + R"json("}})json";
+        context.Check(!nfm::config::ParseConfigJson(json, ConfigDocumentKind::User).error,
+                      "valid capsule rate mapping");
+    }
+    context.CheckError(
+        R"json({"schema_version":2,"floating":{"capsule_rate_mapping":"cubic"}})json",
+        ConfigDocumentKind::User, ConfigLoadStatus::Damaged, ConfigErrorCode::InvalidEnum,
+        "floating.capsule_rate_mapping", "invalid capsule rate mapping");
 }
 
 struct NumericCase {
@@ -489,6 +505,9 @@ void CheckCompleteDocuments(TestContext& context) {
     context.Check(user.config.floating.capsule_width_dip == 12 &&
                       user.config.floating.anchor_side == nfm::config::DockSide::Left,
                   "capsule configuration and anchor decoded");
+    context.Check(user.config.floating.capsule_rate_mapping ==
+                      nfm::config::CapsuleRateMapping::Logarithmic,
+                  "omitted capsule rate mapping keeps the logarithmic default");
     context.Check(user.config.floating.blur_strength_percent == 75U &&
                       !user.config.floating.ignore_hover_when_fullscreen &&
                       user.config.floating.hide_capsule_when_fullscreen,
@@ -514,6 +533,8 @@ void CheckSerialization(TestContext& context) {
     context.Check(first.json.find("snap_distance_dip") == std::string::npos &&
                       first.json.find("reveal_strip_dip") == std::string::npos,
                   "obsolete development settings are not serialized");
+    context.Check(first.json.find("\"capsule_rate_mapping\": \"logarithmic\"") != std::string::npos,
+                  "capsule rate mapping is serialized");
     const auto user_round_trip = nfm::config::ParseConfigJson(first.json, ConfigDocumentKind::User);
     context.Check(user_round_trip.status == ConfigLoadStatus::Loaded,
                   "serialized user document is complete");

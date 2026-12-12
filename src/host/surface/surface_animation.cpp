@@ -159,6 +159,10 @@ double calculate_rate_fill_percent(RateFillInput input) noexcept {
     if (!std::isfinite(input.bytes_per_sec) || input.bytes_per_sec <= 0.0) {
         return 0.0;
     }
+    if (input.mapping == config::CapsuleRateMapping::Linear) {
+        const double ceiling = std::max(1.0, input.reference_ceiling_bytes_per_sec);
+        return std::clamp((input.bytes_per_sec / ceiling) * 100.0, 0.0, 100.0);
+    }
     if (input.bytes_per_sec <= kBaseSensitivityFloorBytesPerSec) {
         return (input.bytes_per_sec / kBaseSensitivityFloorBytesPerSec) * kMinVisibleFillPercent;
     }

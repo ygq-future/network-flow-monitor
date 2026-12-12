@@ -60,13 +60,14 @@ constexpr std::array<std::string_view, 12> kDisplayKeys{"refresh_interval_ms",
                                                         "show_taskbar_gpu_usage",
                                                         "show_taskbar_gpu_memory"};
 constexpr std::array<std::string_view, 2> kInteractionKeys{"hover_delay_ms", "dismiss_delay_ms"};
-constexpr std::array<std::string_view, 16> kFloatingKeys{"auto_hide_enabled",
+constexpr std::array<std::string_view, 17> kFloatingKeys{"auto_hide_enabled",
                                                          "auto_hide_delay_ms",
                                                          "opacity_percent",
                                                          "blur_strength_percent",
                                                          "capsule_width_dip",
                                                          "capsule_height_dip",
                                                          "capsule_end_rounding_dip",
+                                                         "capsule_rate_mapping",
                                                          "nfm_pinned",
                                                          "show_capsule_border",
                                                          "ignore_hover_when_fullscreen",
@@ -334,6 +335,10 @@ constexpr std::array kDockSides{
     std::pair{std::string_view{"left"}, DockSide::Left},
     std::pair{std::string_view{"right"}, DockSide::Right},
 };
+constexpr std::array kCapsuleRateMappings{
+    std::pair{std::string_view{"linear"}, CapsuleRateMapping::Linear},
+    std::pair{std::string_view{"logarithmic"}, CapsuleRateMapping::Logarithmic},
+};
 
 std::optional<ConfigError> ParseRanking(yyjson_val* root, AppConfig& config, bool& complete) {
     auto* group = FindGroup(root, "ranking", &complete);
@@ -591,6 +596,13 @@ std::optional<ConfigError> ParseFloating(yyjson_val* root, AppConfig& config, bo
     if (yyjson_obj_get(group, "capsule_end_rounding_dip") != nullptr) {
         config.floating.capsule_end_rounding_dip = static_cast<std::int32_t>(parsed);
     }
+    if (yyjson_obj_get(group, "capsule_rate_mapping") != nullptr) {
+        if (auto error =
+                ReadEnum(group, "capsule_rate_mapping", "floating.capsule_rate_mapping",
+                         kCapsuleRateMappings, config.floating.capsule_rate_mapping, &complete)) {
+            return error;
+        }
+    }
     if (auto error = ReadBoolean(group, "nfm_pinned", "floating.nfm_pinned",
                                  config.floating.nfm_pinned, &complete)) {
         return error;
@@ -784,6 +796,16 @@ std::string_view DockSideText(DockSide value) noexcept {
     return {};
 }
 
+std::string_view CapsuleRateMappingText(CapsuleRateMapping value) noexcept {
+    switch (value) {
+    case CapsuleRateMapping::Linear:
+        return "linear";
+    case CapsuleRateMapping::Logarithmic:
+        return "logarithmic";
+    }
+    return {};
+}
+
 bool AddString(yyjson_mut_doc* document, yyjson_mut_val* object, const char* key,
                std::string_view value) noexcept {
     return yyjson_mut_obj_add_strn(document, object, key, value.data(), value.size());
@@ -859,6 +881,8 @@ bool AddFloating(yyjson_mut_doc* document, yyjson_mut_val* root, const AppConfig
                                    config.floating.capsule_height_dip) &&
            yyjson_mut_obj_add_sint(document, group, "capsule_end_rounding_dip",
                                    config.floating.capsule_end_rounding_dip) &&
+           AddString(document, group, "capsule_rate_mapping",
+                     CapsuleRateMappingText(config.floating.capsule_rate_mapping)) &&
            yyjson_mut_obj_add_bool(document, group, "nfm_pinned", config.floating.nfm_pinned) &&
            yyjson_mut_obj_add_bool(document, group, "show_capsule_border",
                                    config.floating.show_capsule_border) &&

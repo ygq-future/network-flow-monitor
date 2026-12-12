@@ -62,6 +62,11 @@ enum class DockSide : std::uint8_t {
     Right
 };
 
+enum class CapsuleRateMapping : std::uint8_t {
+    Linear,
+    Logarithmic,
+};
+
 enum class LogLevel : std::uint8_t {
     Off,
     Error,
@@ -123,6 +128,7 @@ struct FloatingConfig {
     std::int32_t capsule_width_dip{10};
     std::int32_t capsule_height_dip{64};
     std::int32_t capsule_end_rounding_dip{5};
+    CapsuleRateMapping capsule_rate_mapping{CapsuleRateMapping::Logarithmic};
     bool nfm_pinned{false};
     bool show_capsule_border{true};
     bool ignore_hover_when_fullscreen{true};

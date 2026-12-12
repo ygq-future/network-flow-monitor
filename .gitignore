@@ -59,6 +59,9 @@ install_manifest.txt
 /.amazonq/
 .aider*
 
+# Local scratch directory
+/tmp/
+
 # Visual brainstorming scratch data
 /.superpowers/
 

@@ -52,20 +52,20 @@ powershell -ExecutionPolicy Bypass -File tools/quality.ps1 -Mode Commit -CommitR
 
 | Capability | Provider / Configuration | Command / Task | Scope | Enforcement Phase / Severity | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Formatting / format check** | `clang-format` + Prettier (`prettier-plugin-tailwindcss`, `tailwindStylesheet`) | `tools/quality.ps1 -Mode Fast` | `src/`, `include/`, `tests/`, `apps/nfm-ui/` | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Syntax / compile** | MSVC C++20 (`cl.exe`) + Vite / Rollup | `tools/quality.ps1 -Mode Fast` | All C++ targets & React UI | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Type check** | MSVC C++20 + `tsc --noEmit` (`strict: true`) | `tools/quality.ps1 -Mode Fast` | `src/`, `include/`, `tests/`, `apps/nfm-ui/src/` | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Lint & LSP parity** | `.clangd` + `.clang-tidy` (`WarningsAsErrors: '*'`) + ESLint Flat Config (`--max-warnings 0`) | `tools/quality.ps1 -Mode Full` | All first-party C++ TUs & TS/TSX | Pre-push / CI (`Full`) / Error (0 warnings/diagnostics) | Verified |
-| **Compiler warnings** | MSVC `/W4 /WX /permissive- /sdl` | `tools/quality.ps1 -Mode Fast` | All first-party C++ targets | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Deprecated / obsolete API** | Deprecation policy + MSVC `/W4 /WX` + `@typescript-eslint/no-deprecated` | `tools/quality.ps1 -Mode Fast` | Configs, C++, TS/TSX | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Static analysis** | `clang-tidy` (`clang-analyzer-*`, `bugprone-*`, `concurrency-*`) + MSVC `/analyze` | `tools/quality.ps1 -Mode Full` | All first-party C++ targets | Pre-push / CI (`Full`) / Error | Verified |
-| **Unused / unreachable code** | `.clangd` (`UnusedIncludes: Strict`), `misc-unused-*`, TS `noUnusedLocals`/`noUnusedParameters`, ESLint `no-unused-vars` | `tools/quality.ps1 -Mode Fast` / `Full` | C++ & TS/TSX | Pre-commit (`Fast`) & `Full` / Error | Verified |
-| **Tests** | CTest (`nfm_tests`, 8 headless suites) + Vitest (10 suites) | `tools/quality.ps1 -Mode Fast` | Debug & Release C++, React UI | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Build validation** | CMake Release x64 + Vite production bundle + CPack ZIP | `tools/quality.ps1 -Mode Full` | `NetworkFlowMonitor.exe`, `nfm-collector.exe`, `ui/` | Pre-push / CI (`Full`) / Error | Verified |
-| **Dependency / manifest / config** | `bun install --frozen-lockfile`, vendored `yyjson 0.12.0`, CMake presets | `tools/quality.ps1 -Mode Fast` | Root & `apps/nfm-ui/` | Pre-commit (`Fast`) & CI (`Full`) / Error | Verified |
-| **Application version consistency** | `CMakeLists.txt` SSOT (`0.3.10`) vs `package.json`, `.rc`, `.github/release-note/v<ver>.md`, Git tag | `tools/quality.ps1 -Mode Fast` + CI `meta` | All manifests & release notes | Pre-commit (`Fast`) & CI Release / Error | Verified |
+| **Formatting / format check** | `clang-format` + Prettier (`prettier-plugin-tailwindcss`, `tailwindStylesheet`) | `tools/quality.ps1 -Mode Fast` | `src/`, `include/`, `tests/`, `apps/nfm-ui/` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Syntax / compile** | MSVC C++20 (`cl.exe`) + Vite / Rollup | `tools/quality.ps1 -Mode Fast` | All C++ targets & React UI | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Type check** | MSVC C++20 + `tsc --noEmit` (`strict: true`) | `tools/quality.ps1 -Mode Fast` | `src/`, `include/`, `tests/`, `apps/nfm-ui/src/` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Lint & LSP parity** | `.clangd` + `.clang-tidy` (`WarningsAsErrors: '*'`) + ESLint Flat Config (`--max-warnings 0`) | `tools/quality.ps1 -Mode Full` | All first-party C++ TUs & TS/TSX | Pre-commit (`Full`) & CI (`Full`) / Error (0 warnings/diagnostics) | Verified |
+| **Compiler warnings** | MSVC `/W4 /WX /permissive- /sdl` | `tools/quality.ps1 -Mode Fast` | All first-party C++ targets | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Deprecated / obsolete API** | Deprecation policy + MSVC `/W4 /WX` + `@typescript-eslint/no-deprecated` | `tools/quality.ps1 -Mode Fast` | Configs, C++, TS/TSX | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Static analysis** | `clang-tidy` (`clang-analyzer-*`, `bugprone-*`, `concurrency-*`) + MSVC `/analyze` | `tools/quality.ps1 -Mode Full` | All first-party C++ targets | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Unused / unreachable code** | `.clangd` (`UnusedIncludes: Strict`), `misc-unused-*`, TS `noUnusedLocals`/`noUnusedParameters`, ESLint `no-unused-vars` | `tools/quality.ps1 -Mode Fast` / `Full` | C++ & TS/TSX | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Tests** | CTest (`nfm_tests`, 8 headless suites) + Vitest (10 suites) | `tools/quality.ps1 -Mode Fast` | Debug & Release C++, React UI | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Build validation** | CMake Release x64 + Vite production bundle + CPack ZIP | `tools/quality.ps1 -Mode Full` | `NetworkFlowMonitor.exe`, `nfm-collector.exe`, `ui/` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Dependency / manifest / config** | `bun install --frozen-lockfile`, vendored `yyjson 0.12.0`, CMake presets | `tools/quality.ps1 -Mode Fast` | Root & `apps/nfm-ui/` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
+| **Application version consistency** | `CMakeLists.txt` SSOT (`0.3.10`) vs `package.json`, `.rc`, `.github/release-note/v<ver>.md`, Git tag | `tools/quality.ps1 -Mode Fast` + CI `meta` | All manifests & release notes | Pre-commit (`Full`) & CI Release / Error | Verified |
 | **Commit message validation** | Conventional Commits validator in `tools/quality.ps1 -Mode Commit` | `tools/quality.ps1 -Mode Commit` | `commit-msg` hook & CI commit range | `commit-msg` hook & CI / Error | Verified |
-| **Git hooks** | `.githooks/pre-commit` (`Fast`), `commit-msg` (`Commit`), `pre-push` (`Full`) | `git config --local core.hooksPath .githooks` | Local repository | Local Git lifecycle | Verified |
+| **Git hooks** | `.githooks/pre-commit` (`Full`), `commit-msg` (`Commit`) | `git config --local core.hooksPath .githooks` | Local repository | Local Git lifecycle | Verified |
 | **CI Quality Gate** | `.github/workflows/quality-and-publish.yml` | `tools/quality.ps1 -Mode Full -Clean` | Windows x64 full matrix & release | Push, PR, Release tag | Verified |
 
 #### Diagnostic Limits & Baseline Policy

@@ -57,6 +57,18 @@ void test_dock_capsule_coordinator(TestCtx& ctx) {
     ctx.check(coord.state().presentation_state == PresentationState::CapsuleVisible,
               "starts in CapsuleVisible");
 
+    coord.toggle_monitor();
+    ctx.check(coord.state().presentation_state == PresentationState::PanelVisible,
+              "taskbar/tray activation expands the monitor panel");
+    coord.toggle_monitor();
+    ctx.check(coord.state().presentation_state == PresentationState::CapsuleVisible,
+              "second activation collapses the panel back to the capsule");
+    coord.hide_monitor();
+    coord.toggle_monitor();
+    ctx.check(coord.state().presentation_state == PresentationState::PanelVisible,
+              "activation from tray-only restores the monitor panel");
+
+    coord.show_capsule();
     coord.on_pointer_enter_capsule();
     coord.advance_time(std::chrono::milliseconds{350});
     ctx.check(coord.state().presentation_state == PresentationState::PanelVisible,

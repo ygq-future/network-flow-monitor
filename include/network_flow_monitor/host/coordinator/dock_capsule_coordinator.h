@@ -80,6 +80,8 @@ class DockCapsuleCoordinator {
     void show_capsule();
     void show_monitor();
     void hide_monitor();
+    // Expands the Monitor Panel from the capsule or tray state; collapses it back to the capsule
+    // when the panel is already visible.
     void toggle_monitor();
     void set_pin(bool pinned);
     void toggle_pin();

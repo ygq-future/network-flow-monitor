@@ -355,10 +355,11 @@ void DockCapsuleCoordinator::hide_monitor() {
 }
 
 void DockCapsuleCoordinator::toggle_monitor() {
-    state_.presentation_state = (state_.presentation_state == PresentationState::TrayOnly)
-                                    ? PresentationState::CapsuleVisible
-                                    : PresentationState::TrayOnly;
-    recalculate_geometry();
+    if (state_.presentation_state == PresentationState::PanelVisible) {
+        show_capsule();
+    } else {
+        show_monitor();
+    }
 }
 
 void DockCapsuleCoordinator::set_pin(bool pinned) {

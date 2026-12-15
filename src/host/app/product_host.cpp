@@ -29,6 +29,31 @@ constexpr std::chrono::milliseconds kHistoryAutoSave{30'000};
 constexpr std::chrono::milliseconds kRepairCooldown{30'000};
 constexpr std::wstring_view kCollectorLogFileName = L"nfm-collector.log";
 
+// Releases before 0.4.0 split the runtime into NetworkFlowMonitor.exe, nfm-collector.exe and a
+// WebView2 ui/ directory, and their updater still validates that legacy layout before staging the
+// 0.4.x archive. Clean those artifacts (including the compatibility copies carried by the archive)
+// once the single-process runtime has taken over.
+bool remove_legacy_runtime_artifacts(const std::filesystem::path& exe_path) {
+    if (exe_path.empty()) {
+        return false;
+    }
+    const auto root = exe_path.parent_path();
+    std::error_code ec;
+    bool removed = false;
+    if (std::filesystem::remove(root / L"nfm-collector.exe", ec) && !ec) {
+        removed = true;
+    }
+    ec.clear();
+    if (std::filesystem::remove_all(root / L"ui", ec) > 0U && !ec) {
+        removed = true;
+    }
+    ec.clear();
+    if (std::filesystem::remove_all(root / L"data" / L"webview2", ec) > 0U && !ec) {
+        removed = true;
+    }
+    return removed;
+}
+
 [[nodiscard]] bool system_prefers_reduced_motion() noexcept {
     BOOL enabled = TRUE;
     return ::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0U, &enabled, 0U) != FALSE &&
@@ -194,6 +219,10 @@ ProductHost::~ProductHost() {
 bool ProductHost::initialize() {
     if (is_initialized_) {
         return true;
+    }
+    if (const auto exe = platform::StartupRegistration::current_executable_path();
+        remove_legacy_runtime_artifacts(exe)) {
+        write_diagnostic_log(config::LogLevel::Info, "Removed legacy pre-0.4.0 runtime artifacts");
     }
     auto loaded =
         config::LoadConfigFile(options_.config_file_path, config::ConfigDocumentKind::User);
@@ -540,6 +569,10 @@ void ProductHost::on_context_menu_show_monitor() {
     apply_coordinator_state();
     publish_surface_state();
     sync_adaptive_clock();
+    if (coordinator_->state().presentation_state == coordinator::PresentationState::PanelVisible &&
+        window_ && window_->hwnd() != nullptr) {
+        ::SetForegroundWindow(window_->hwnd());
+    }
 }
 
 void ProductHost::on_context_menu_toggle_pin() {
@@ -716,12 +749,26 @@ void ProductHost::on_surface_right_click(surface::ScreenPoint point) {
 }
 
 void ProductHost::on_surface_outside_click() {
-    if (coordinator_ &&
-        coordinator_->state().presentation_state == coordinator::PresentationState::PanelVisible &&
-        !coordinator_->state().is_pinned) {
+    if (!coordinator_) {
+        return;
+    }
+    POINT pt{};
+    if (::GetCursorPos(&pt) != FALSE) {
+        if (window_ && window_->contains_tray_icon_point(pt)) {
+            return;
+        }
+        if (taskbar_speed_window_ && taskbar_speed_window_->is_enabled() &&
+            taskbar_speed_window_->contains_screen_point(pt)) {
+            return;
+        }
+    }
+    const auto& state = coordinator_->state();
+    if (state.presentation_state == coordinator::PresentationState::PanelVisible &&
+        !state.is_pinned && !state.is_context_menu_open && !state.is_dragging) {
         coordinator_->show_capsule();
         apply_coordinator_state();
         publish_surface_state();
+        sync_adaptive_clock();
     }
 }
 

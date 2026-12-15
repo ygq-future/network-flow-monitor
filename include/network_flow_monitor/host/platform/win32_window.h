@@ -165,6 +165,7 @@ class Win32Window {
     [[nodiscard]] bool has_tray_icon() const noexcept {
         return tray_icon_active_;
     }
+    [[nodiscard]] bool contains_tray_icon_point(POINT pt) const noexcept;
     [[nodiscard]] bool is_presented() const noexcept;
     [[nodiscard]] bool is_topmost() const noexcept;
     [[nodiscard]] bool get_bounds(RECT* bounds) const noexcept;

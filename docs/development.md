@@ -60,7 +60,7 @@ powershell -ExecutionPolicy Bypass -File tools/quality.ps1 -Mode Commit -CommitR
 | **Tests** | CTest (`nfm_tests`, 5 headless suites + 1 admin ETW suite) | `tools/quality.ps1 -Mode Fast` | Debug & Release C++ | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
 | **Build validation** | CMake Release x64 + CPack ZIP | `tools/quality.ps1 -Mode Full` | `NetworkFlowMonitor.exe` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
 | **Dependency / manifest / config** | vendored `yyjson 0.12.0`, CMake presets | `tools/quality.ps1 -Mode Fast` | Root & `cmake/` | Pre-commit (`Full`) & CI (`Full`) / Error | Verified |
-| **Application version consistency** | `CMakeLists.txt` SSOT (`0.4.0`) vs `.rc`, `.github/release-note/v<ver>.md`, Git tag | `tools/quality.ps1 -Mode Fast` + CI `meta` | All manifests & release notes | Pre-commit (`Full`) & CI Release / Error | Verified |
+| **Application version consistency** | `CMakeLists.txt` SSOT (`0.4.1`) vs `.rc`, `.github/release-note/v<ver>.md`, Git tag | `tools/quality.ps1 -Mode Fast` + CI `meta` | All manifests & release notes | Pre-commit (`Full`) & CI Release / Error | Verified |
 | **Commit message validation** | Conventional Commits validator in `tools/quality.ps1 -Mode Commit` | `tools/quality.ps1 -Mode Commit` | `commit-msg` hook & CI commit range | `commit-msg` hook & CI / Error | Verified |
 | **Git hooks** | `.githooks/pre-commit` (`Full`), `commit-msg` (`Commit`) | `git config --local core.hooksPath .githooks` | Local repository | Local Git lifecycle | Verified |
 | **CI Quality Gate** | `.github/workflows/quality-and-publish.yml` | `tools/quality.ps1 -Mode Full -Clean` | Windows x64 full matrix & release | Push, PR, Release tag | Verified |
@@ -100,6 +100,8 @@ The resulting `NetworkFlowMonitor-<version>-win-x64.zip` is self-contained (stat
 ```text
 NetworkFlowMonitor/
 ├── NetworkFlowMonitor.exe     # Single-process C++20 Win32/Direct2D/ETW Monitor
+├── nfm-collector.exe         # TEMP upgrade bridge: pre-0.4.0 updaters require this name; removed on start
+├── ui/index.html              # TEMP upgrade bridge: pre-0.4.0 updaters require this path; removed on start
 ├── README.md
 ├── LICENSE
 ├── data/                      # Created at runtime under application root

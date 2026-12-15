@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28)
 
 project(
     NetworkFlowMonitor
-    VERSION 0.4.0
+    VERSION 0.4.1
     DESCRIPTION "Lightweight native Windows 11 per-application network flow monitor"
     LANGUAGES C CXX
 )
@@ -46,6 +46,20 @@ install(
     FILES README.md LICENSE
     DESTINATION .
     COMPONENT documentation
+)
+# Pre-0.4.0 updaters validate the staged archive for the retired split-process layout
+# (nfm-collector.exe + ui/index.html) before applying an update. Ship inert compatibility copies so
+# 0.3.x installations can complete the one-time migration; the runtime removes them on startup.
+install(
+    PROGRAMS "$<TARGET_FILE:nfm_host_executable>"
+    DESTINATION .
+    RENAME nfm-collector.exe
+    COMPONENT runtime
+)
+install(
+    FILES "${PROJECT_SOURCE_DIR}/resources/legacy-upgrade-ui/index.html"
+    DESTINATION ui
+    COMPONENT runtime
 )
 
 set(CPACK_PACKAGE_NAME "NetworkFlowMonitor")

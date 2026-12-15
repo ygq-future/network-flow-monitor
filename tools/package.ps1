@@ -36,7 +36,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
 try {
     $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-    foreach ($required in @('NetworkFlowMonitor.exe', 'README.md', 'LICENSE')) {
+    # nfm-collector.exe and ui/index.html keep pre-0.4.0 self-updaters able to stage the archive.
+    foreach ($required in @('NetworkFlowMonitor.exe', 'README.md', 'LICENSE', 'nfm-collector.exe', 'ui/index.html')) {
         if ($entryNames -notcontains $required) {
             throw "Portable archive is missing required entry: $required"
         }

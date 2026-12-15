@@ -670,6 +670,18 @@ void Win32Window::remove_tray_icon() {
     }
 }
 
+bool Win32Window::contains_tray_icon_point(POINT pt) const noexcept {
+    if (!tray_icon_active_ || hwnd_ == nullptr) {
+        return false;
+    }
+    NOTIFYICONIDENTIFIER id{};
+    id.cbSize = sizeof(id);
+    id.hWnd = hwnd_;
+    id.uID = kTrayIconId;
+    RECT rc{};
+    return SUCCEEDED(::Shell_NotifyIconGetRect(&id, &rc)) && ::PtInRect(&rc, pt) != FALSE;
+}
+
 void Win32Window::post_ui_task(std::function<void()> task) {
     if (hwnd_ == nullptr || !task) {
         return;

@@ -131,15 +131,11 @@ bool enter_headless_test_desktop() noexcept {
 }
 
 // NOLINTBEGIN(readability-identifier-naming)
-int nfm_suite_app_runtime_tests();
 int nfm_suite_config_tests();
 int nfm_suite_process_tests(int argc, char** argv);
 int nfm_suite_ranking_tests();
 int nfm_suite_collector_tests();
 int nfm_suite_etw_integration_tests(int argc, char** argv);
-int nfm_suite_ipc_protocol_tests();
-int nfm_suite_ipc_session_tests();
-int nfm_suite_ipc_integration_tests();
 int nfm_suite_host_tests();
 // NOLINTEND(readability-identifier-naming)
 
@@ -152,8 +148,7 @@ struct SuiteEntry {
     bool requires_admin{false};
 };
 
-constexpr std::array<SuiteEntry, 10> kSuites = {{
-    {.name = "app.runtime", .run_no_args = &nfm_suite_app_runtime_tests, .run_with_args = nullptr},
+constexpr std::array<SuiteEntry, 6> kSuites = {{
     {.name = "config.suite", .run_no_args = &nfm_suite_config_tests, .run_with_args = nullptr},
     {.name = "process.suite", .run_no_args = nullptr, .run_with_args = &nfm_suite_process_tests},
     {.name = "ranking.suite", .run_no_args = &nfm_suite_ranking_tests, .run_with_args = nullptr},
@@ -163,14 +158,6 @@ constexpr std::array<SuiteEntry, 10> kSuites = {{
     {.name = "collector.etw_integration",
      .run_no_args = nullptr,
      .run_with_args = &nfm_suite_etw_integration_tests,
-     .requires_admin = true},
-    {.name = "ipc.protocol",
-     .run_no_args = &nfm_suite_ipc_protocol_tests,
-     .run_with_args = nullptr},
-    {.name = "ipc.session", .run_no_args = &nfm_suite_ipc_session_tests, .run_with_args = nullptr},
-    {.name = "ipc.integration",
-     .run_no_args = &nfm_suite_ipc_integration_tests,
-     .run_with_args = nullptr,
      .requires_admin = true},
     {.name = "host.suite", .run_no_args = &nfm_suite_host_tests, .run_with_args = nullptr},
 }};

@@ -2,10 +2,6 @@
 Master App Icon Generator for Network Flow Monitor
 Produces:
 - resources/app_icon.ico (Windows multi-resolution PE icon: 16, 20, 24, 32, 40, 48, 64, 128, 256)
-- apps/nfm-ui/public/favicon.svg
-- apps/nfm-ui/public/favicon.ico
-- apps/nfm-ui/public/app-icon-192.png
-- apps/nfm-ui/public/app-icon-512.png
 """
 
 import os
@@ -119,14 +115,8 @@ MASTER_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" wi
 
 def generate():
     os.makedirs("resources", exist_ok=True)
-    os.makedirs("apps/nfm-ui/public", exist_ok=True)
 
-    # 1. Save canonical SVG
-    with open("apps/nfm-ui/public/favicon.svg", "w", encoding="utf-8") as f:
-        f.write(MASTER_SVG)
-    print("Wrote apps/nfm-ui/public/favicon.svg")
-
-    # 2. Render multi-resolution PNGs
+    # Render multi-resolution PNGs
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256, 512]
     pil_images = {}
     for s in sizes:
@@ -134,15 +124,7 @@ def generate():
         img = Image.open(io.BytesIO(png_data)).convert("RGBA")
         pil_images[s] = img
 
-    # Save web high-res PNGs
-    pil_images[192 if 192 in pil_images else 256].save("apps/nfm-ui/public/app-icon-192.png", "PNG")
-    # Generate 192 directly
-    png_192 = cairosvg.svg2png(bytestring=MASTER_SVG.encode("utf-8"), output_width=192, output_height=192)
-    with open("apps/nfm-ui/public/app-icon-192.png", "wb") as f:
-        f.write(png_192)
-    pil_images[512].save("apps/nfm-ui/public/app-icon-512.png", "PNG")
-
-    # 3. Package Windows multi-res .ico
+    # Package Windows multi-res .ico
     # Windows standard ICO sizes: 256, 128, 64, 48, 40, 32, 24, 20, 16
     ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (40, 40), (32, 32), (24, 24), (20, 20), (16, 16)]
     ico_imgs = [pil_images[w] for w, h in ico_sizes]
@@ -155,15 +137,6 @@ def generate():
         append_images=ico_imgs[1:]
     )
     print("Wrote resources/app_icon.ico with sizes:", [f"{w}x{h}" for w, h in ico_sizes])
-
-    # Save to apps/nfm-ui/public/favicon.ico
-    ico_imgs[0].save(
-        "apps/nfm-ui/public/favicon.ico",
-        format="ICO",
-        sizes=[(64, 64), (32, 32), (16, 16)],
-        append_images=[pil_images[32], pil_images[16]]
-    )
-    print("Wrote apps/nfm-ui/public/favicon.ico")
 
 if __name__ == "__main__":
     generate()

@@ -19,37 +19,21 @@
 namespace nfm::collector {
 namespace {
 
-constexpr GUID kTcpIpProvider = {.Data1 = 0x9a280ac0U,
-                                 .Data2 = 0xc8e0U,
-                                 .Data3 = 0x11d1U,
-                                 .Data4 = {0x84U, 0xe2U, 0x00U, 0xc0U, 0x4fU, 0xb9U, 0x98U, 0xa2U}};
-constexpr GUID kUdpIpProvider = {.Data1 = 0xbf3a50c5U,
-                                 .Data2 = 0xa9c9U,
-                                 .Data3 = 0x4988U,
-                                 .Data4 = {0xa0U, 0x05U, 0x2dU, 0xf0U, 0xb7U, 0xc8U, 0x0fU, 0x80U}};
+constexpr GUID kTcpIpProvider = {
+    0x9a280ac0U, 0xc8e0U, 0x11d1U, {0x84U, 0xe2U, 0x00U, 0xc0U, 0x4fU, 0xb9U, 0x98U, 0xa2U}};
+constexpr GUID kUdpIpProvider = {
+    0xbf3a50c5U, 0xa9c9U, 0x4988U, {0xa0U, 0x05U, 0x2dU, 0xf0U, 0xb7U, 0xc8U, 0x0fU, 0x80U}};
 constexpr GUID kProcessProvider = {
-    .Data1 = 0x3d6fa8d0U,
-    .Data2 = 0xfe05U,
-    .Data3 = 0x11d0U,
-    .Data4 = {0x9dU, 0xdaU, 0x00U, 0xc0U, 0x4fU, 0xd7U, 0xbaU, 0x7cU}};
+    0x3d6fa8d0U, 0xfe05U, 0x11d0U, {0x9dU, 0xdaU, 0x00U, 0xc0U, 0x4fU, 0xd7U, 0xbaU, 0x7cU}};
 constexpr GUID kEventTraceProvider = {
-    .Data1 = 0x68fdd900U,
-    .Data2 = 0x4a3eU,
-    .Data3 = 0x11d1U,
-    .Data4 = {0x84U, 0xf4U, 0x00U, 0x00U, 0xf8U, 0x04U, 0x64U, 0xe3U}};
+    0x68fdd900U, 0x4a3eU, 0x11d1U, {0x84U, 0xf4U, 0x00U, 0x00U, 0xf8U, 0x04U, 0x64U, 0xe3U}};
 
-constexpr std::uint8_t kProcessStartOpcode = 1U;
-constexpr std::uint8_t kProcessEndOpcode = 2U;
-constexpr std::uint8_t kProcessDcStartOpcode = 3U;
-constexpr std::uint8_t kProcessDcEndOpcode = 4U;
-constexpr std::uint8_t kProcessDefunctOpcode = 39U;
-
-bool EqualGuid(const GUID& left, const GUID& right) noexcept {
-    return IsEqualGUID(left, right) != FALSE;
+bool EqualGuid(const GUID& a, const GUID& b) noexcept {
+    return IsEqualGUID(a, b) != FALSE;
 }
 
-std::wstring_view PropertyName(ProcessEtwProperty property) noexcept {
-    switch (property) {
+std::wstring_view PropName(ProcessEtwProperty p) noexcept {
+    switch (p) {
     case ProcessEtwProperty::UniqueProcessKey:
         return L"UniqueProcessKey";
     case ProcessEtwProperty::ProcessId:
@@ -60,83 +44,76 @@ std::wstring_view PropertyName(ProcessEtwProperty property) noexcept {
     return {};
 }
 
-bool IsMissingPropertyError(std::uint32_t error) noexcept {
-    return error == ERROR_NOT_FOUND || error == ERROR_INVALID_NAME;
+bool IsMissing(std::uint32_t e) noexcept {
+    return e == ERROR_NOT_FOUND || e == ERROR_INVALID_NAME;
 }
 
-std::optional<process::TraceTimePoint> ConvertTimestamp(const EVENT_RECORD& record) noexcept {
-    FILETIME file_time{};
-    file_time.dwLowDateTime = record.EventHeader.TimeStamp.LowPart;
-    file_time.dwHighDateTime = static_cast<DWORD>(record.EventHeader.TimeStamp.HighPart);
-    return process::FileTimeToTraceTimePoint(file_time);
+std::optional<process::TraceTimePoint> ConvertTs(const EVENT_RECORD& r) noexcept {
+    return process::FileTimeToTraceTimePoint(
+        {r.EventHeader.TimeStamp.LowPart, static_cast<DWORD>(r.EventHeader.TimeStamp.HighPart)});
 }
 
-template <typename Value>
-std::optional<Value> ReadScalar(std::span<const std::byte> bytes) noexcept {
-    if (bytes.size() != sizeof(Value)) {
+template <typename T> std::optional<T> ReadScalar(std::span<const std::byte> b) noexcept {
+    if (b.size() != sizeof(T)) {
         return std::nullopt;
     }
-    Value value{};
-    std::memcpy(&value, bytes.data(), sizeof(value));
-    return value;
+    T v{};
+    std::memcpy(&v, b.data(), sizeof(v));
+    return v;
 }
 
-struct TextConversionResult {
-    WindowsEtwDecodeError error{WindowsEtwDecodeError::None};
-    std::uint32_t win32_error{};
-    std::string value;
+struct TextConv {
+    WindowsEtwDecodeError err{WindowsEtwDecodeError::None};
+    std::uint32_t win32{};
+    std::string val;
 };
 
-TextConversionResult ConvertAnsiImage(std::span<const std::byte> bytes) {
-    if (bytes.empty()) {
+TextConv ConvertAnsiImage(std::span<const std::byte> b) {
+    if (b.empty()) {
         return {};
     }
-    const auto terminator = std::ranges::find(bytes, std::byte{});
-    if (terminator != bytes.end() && std::next(terminator) != bytes.end()) {
-        return {.error = WindowsEtwDecodeError::InvalidImageEncoding};
+    const auto nul = std::ranges::find(b, std::byte{});
+    if (nul != b.end() && std::next(nul) != b.end()) {
+        return {.err = WindowsEtwDecodeError::InvalidImageEncoding};
     }
-    const std::size_t source_size = static_cast<std::size_t>(terminator - bytes.begin());
-    if (source_size == 0U) {
+    const auto sz = static_cast<std::size_t>(nul - b.begin());
+    if (sz == 0U) {
         return {};
     }
-    if (source_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        return {.error = WindowsEtwDecodeError::ImageTooLong};
+    if (sz > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return {.err = WindowsEtwDecodeError::ImageTooLong};
     }
-    const int source_length = static_cast<int>(source_size);
-    const auto* source = reinterpret_cast<const char*>(bytes.data());
-    const int wide_length = MultiByteToWideChar(CP_ACP, 0U, source, source_length, nullptr, 0);
-    if (wide_length == 0) {
-        return {.error = WindowsEtwDecodeError::InvalidImageEncoding,
-                .win32_error = GetLastError()};
+    const auto* src = reinterpret_cast<const char*>(b.data());
+    const int src_n = static_cast<int>(sz);
+    const int wn = MultiByteToWideChar(CP_ACP, 0U, src, src_n, nullptr, 0);
+    if (wn == 0) {
+        return {WindowsEtwDecodeError::InvalidImageEncoding, GetLastError(), {}};
     }
-    std::wstring wide(static_cast<std::size_t>(wide_length), L'\0');
-    if (MultiByteToWideChar(CP_ACP, 0U, source, source_length, wide.data(), wide_length) == 0) {
-        return {.error = WindowsEtwDecodeError::InvalidImageEncoding,
-                .win32_error = GetLastError()};
+    std::wstring wide(static_cast<std::size_t>(wn), L'\0');
+    if (MultiByteToWideChar(CP_ACP, 0U, src, src_n, wide.data(), wn) == 0) {
+        return {WindowsEtwDecodeError::InvalidImageEncoding, GetLastError(), {}};
     }
-    const int utf8_length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
-                                                wide_length, nullptr, 0, nullptr, nullptr);
-    if (utf8_length == 0) {
-        return {.error = WindowsEtwDecodeError::InvalidImageEncoding,
-                .win32_error = GetLastError()};
+    const int un = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), wn, nullptr, 0,
+                                       nullptr, nullptr);
+    if (un == 0) {
+        return {WindowsEtwDecodeError::InvalidImageEncoding, GetLastError(), {}};
     }
-    std::string utf8(static_cast<std::size_t>(utf8_length), '\0');
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), wide_length, utf8.data(),
-                            utf8_length, nullptr, nullptr) == 0) {
-        return {.error = WindowsEtwDecodeError::InvalidImageEncoding,
-                .win32_error = GetLastError()};
+    std::string utf8(static_cast<std::size_t>(un), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), wn, utf8.data(), un,
+                            nullptr, nullptr) == 0) {
+        return {WindowsEtwDecodeError::InvalidImageEncoding, GetLastError(), {}};
     }
-    return {.value = std::move(utf8)};
+    return {WindowsEtwDecodeError::None, 0U, std::move(utf8)};
 }
 
-WindowsEtwDecodeResult PropertyFailure(ProcessPropertyReadResult result,
-                                       WindowsEtwDecodeError size_error) noexcept {
-    if (result.status == ProcessPropertyReadStatus::BufferTooSmall) {
-        return {.status = WindowsEtwDecodeStatus::Rejected, .error = size_error};
+WindowsEtwDecodeResult PropFail(ProcessPropertyReadResult r,
+                                WindowsEtwDecodeError sz_err) noexcept {
+    if (r.status == ProcessPropertyReadStatus::BufferTooSmall) {
+        return {.status = WindowsEtwDecodeStatus::Rejected, .error = sz_err};
     }
     return {.status = WindowsEtwDecodeStatus::Rejected,
             .error = WindowsEtwDecodeError::PropertyReadFailed,
-            .win32_error = result.win32_error};
+            .win32_error = r.win32_error};
 }
 
 } // namespace
@@ -144,39 +121,36 @@ WindowsEtwDecodeResult PropertyFailure(ProcessPropertyReadResult result,
 ProcessPropertyReadResult TdhProcessPropertyReader::Read(
     const EVENT_RECORD& record, ProcessEtwProperty property,
     std::span<std::byte> destination) noexcept {
-    const auto name = PropertyName(property);
+    const auto name = PropName(property);
     if (name.empty()) {
         return {.status = ProcessPropertyReadStatus::Failed, .win32_error = ERROR_INVALID_NAME};
     }
-    PROPERTY_DATA_DESCRIPTOR descriptor{};
-    descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name.data());
-    descriptor.ArrayIndex = ULONG_MAX;
-
-    ULONG required_size{};
-    EVENT_RECORD mutable_record = record;
-    ULONG status =
-        TdhGetPropertySize(&mutable_record, 0U, nullptr, 1U, &descriptor, &required_size);
-    if (status != ERROR_SUCCESS) {
-        return {.status = IsMissingPropertyError(status) ? ProcessPropertyReadStatus::NotFound
-                                                         : ProcessPropertyReadStatus::Failed,
-                .win32_error = status};
+    PROPERTY_DATA_DESCRIPTOR desc{};
+    desc.PropertyName = reinterpret_cast<ULONGLONG>(name.data());
+    desc.ArrayIndex = ULONG_MAX;
+    ULONG req = 0U;
+    EVENT_RECORD mut = record;
+    if (const ULONG st = TdhGetPropertySize(&mut, 0U, nullptr, 1U, &desc, &req);
+        st != ERROR_SUCCESS) {
+        return {.status = IsMissing(st) ? ProcessPropertyReadStatus::NotFound
+                                        : ProcessPropertyReadStatus::Failed,
+                .win32_error = st};
     }
-    if (required_size > destination.size()) {
-        return {.status = ProcessPropertyReadStatus::BufferTooSmall,
-                .required_size = required_size};
+    if (req > destination.size()) {
+        return {.status = ProcessPropertyReadStatus::BufferTooSmall, .required_size = req};
     }
-    if (required_size == 0U) {
+    if (req == 0U) {
         return {};
     }
-    status = TdhGetProperty(&mutable_record, 0U, nullptr, 1U, &descriptor, required_size,
-                            reinterpret_cast<PBYTE>(destination.data()));
-    if (status != ERROR_SUCCESS) {
-        return {.status = IsMissingPropertyError(status) ? ProcessPropertyReadStatus::NotFound
-                                                         : ProcessPropertyReadStatus::Failed,
-                .required_size = required_size,
-                .win32_error = status};
+    if (const ULONG st = TdhGetProperty(&mut, 0U, nullptr, 1U, &desc, req,
+                                        reinterpret_cast<PBYTE>(destination.data()));
+        st != ERROR_SUCCESS) {
+        return {.status = IsMissing(st) ? ProcessPropertyReadStatus::NotFound
+                                        : ProcessPropertyReadStatus::Failed,
+                .required_size = req,
+                .win32_error = st};
     }
-    return {.bytes_written = required_size, .required_size = required_size};
+    return {.bytes_written = req, .required_size = req};
 }
 
 WindowsEtwRecordDecoder::WindowsEtwRecordDecoder(ProcessPropertyReader& property_reader)
@@ -195,149 +169,128 @@ WindowsEtwDecodeResult WindowsEtwRecordDecoder::Decode(const EVENT_RECORD& recor
 }
 
 WindowsEtwDecodeResult WindowsEtwRecordDecoder::DecodeImpl(const EVENT_RECORD& record) {
-    EtwProviderClass network_provider = EtwProviderClass::Other;
-    if (EqualGuid(record.EventHeader.ProviderId, kTcpIpProvider)) {
-        network_provider = EtwProviderClass::Tcp;
-    } else if (EqualGuid(record.EventHeader.ProviderId, kUdpIpProvider)) {
-        network_provider = EtwProviderClass::Udp;
-    } else if (EqualGuid(record.EventHeader.ProviderId, kEventTraceProvider) ||
-               !EqualGuid(record.EventHeader.ProviderId, kProcessProvider)) {
+    const auto& pid = record.EventHeader.ProviderId;
+    EtwProviderClass net = EtwProviderClass::Other;
+    if (EqualGuid(pid, kTcpIpProvider)) {
+        net = EtwProviderClass::Tcp;
+    } else if (EqualGuid(pid, kUdpIpProvider)) {
+        net = EtwProviderClass::Udp;
+    } else if (EqualGuid(pid, kEventTraceProvider) || !EqualGuid(pid, kProcessProvider)) {
         return {};
     }
 
-    if (network_provider != EtwProviderClass::Other) {
+    if (net != EtwProviderClass::Other) {
         if (record.UserDataLength != 0U && record.UserData == nullptr) {
             return {.status = WindowsEtwDecodeStatus::Rejected,
                     .error = WindowsEtwDecodeError::InvalidUserData};
         }
-        const auto payload = std::span{static_cast<const std::byte*>(record.UserData),
-                                       static_cast<std::size_t>(record.UserDataLength)};
-        const auto decoded =
-            DecodeNetworkEvent({.provider = network_provider,
-                                .version = record.EventHeader.EventDescriptor.Version,
-                                .opcode = record.EventHeader.EventDescriptor.Opcode,
-                                .observed_at = {},
-                                .payload = payload});
-        switch (decoded.status) {
-        case NetworkDecodeStatus::Ignored:
+        const auto dec = DecodeNetworkEvent(
+            {net,
+             record.EventHeader.EventDescriptor.Version,
+             record.EventHeader.EventDescriptor.Opcode,
+             {},
+             std::span{static_cast<const std::byte*>(record.UserData), record.UserDataLength}});
+        if (dec.status == NetworkDecodeStatus::Ignored) {
             return {};
-        case NetworkDecodeStatus::Rejected:
+        }
+        if (dec.status == NetworkDecodeStatus::Rejected) {
             return {.status = WindowsEtwDecodeStatus::Rejected,
-                    .error = decoded.error == NetworkDecodeError::UnsupportedVersion
+                    .error = dec.error == NetworkDecodeError::UnsupportedVersion
                                  ? WindowsEtwDecodeError::UnsupportedVersion
                                  : WindowsEtwDecodeError::PayloadTooShort};
-        case NetworkDecodeStatus::Decoded:
-            break;
         }
-        const auto observed_at = ConvertTimestamp(record);
-        if (!observed_at.has_value()) {
+        const auto ts = ConvertTs(record);
+        if (!ts) {
             return {.status = WindowsEtwDecodeStatus::Rejected,
                     .error = WindowsEtwDecodeError::InvalidTimestamp};
         }
-        if (!decoded.event.has_value()) {
+        if (!dec.event) {
             return {.status = WindowsEtwDecodeStatus::Rejected,
                     .error = WindowsEtwDecodeError::InvariantViolation};
         }
-        auto event = decoded.event.value();
-        event.observed_at = observed_at.value();
-        return {.status = WindowsEtwDecodeStatus::Decoded, .event = event};
+        auto ev = *dec.event;
+        ev.observed_at = *ts;
+        return {.status = WindowsEtwDecodeStatus::Decoded, .event = ev};
     }
 
-    const auto opcode = record.EventHeader.EventDescriptor.Opcode;
-    if (opcode == kProcessDcEndOpcode || opcode == kProcessDefunctOpcode ||
-        (opcode != kProcessStartOpcode && opcode != kProcessEndOpcode &&
-         opcode != kProcessDcStartOpcode)) {
+    const auto op = record.EventHeader.EventDescriptor.Opcode;
+    if (op != 1U && op != 2U && op != 3U) {
         return {};
     }
-    const auto version = record.EventHeader.EventDescriptor.Version;
-    if (version != 2U && version != 3U && version != 4U) {
+    const auto ver = record.EventHeader.EventDescriptor.Version;
+    if (ver != 2U && ver != 3U && ver != 4U) {
         return {.status = WindowsEtwDecodeStatus::Rejected,
                 .error = WindowsEtwDecodeError::UnsupportedVersion};
     }
-    const auto observed_at = ConvertTimestamp(record);
-    if (!observed_at.has_value()) {
+    const auto ts = ConvertTs(record);
+    if (!ts) {
         return {.status = WindowsEtwDecodeStatus::Rejected,
                 .error = WindowsEtwDecodeError::InvalidTimestamp};
     }
-    return DecodeProcess(record, observed_at.value());
+    return DecodeProcess(record, *ts);
 }
 
 WindowsEtwDecodeResult WindowsEtwRecordDecoder::DecodeProcess(const EVENT_RECORD& record,
                                                               process::TraceTimePoint observed_at) {
-    const auto opcode = record.EventHeader.EventDescriptor.Opcode;
-    std::optional<std::uint64_t> process_key;
-    auto property =
-        property_reader_.Read(record, ProcessEtwProperty::UniqueProcessKey, scalar_buffer_);
-    if (property.status == ProcessPropertyReadStatus::Success) {
-        const auto key_bytes =
-            std::span<const std::byte>{scalar_buffer_}.first(property.bytes_written);
-        if (const auto key64 = ReadScalar<std::uint64_t>(key_bytes); key64.has_value()) {
-            process_key = key64;
-        } else if (const auto key32 = ReadScalar<std::uint32_t>(key_bytes); key32.has_value()) {
-            process_key.emplace(key32.value());
+    const auto op = record.EventHeader.EventDescriptor.Opcode;
+    std::optional<std::uint64_t> key;
+    auto prop = property_reader_.Read(record, ProcessEtwProperty::UniqueProcessKey, scalar_buffer_);
+    if (prop.status == ProcessPropertyReadStatus::Success) {
+        const auto kb = std::span<const std::byte>{scalar_buffer_}.first(prop.bytes_written);
+        if (const auto k64 = ReadScalar<std::uint64_t>(kb)) {
+            key = k64;
+        } else if (const auto k32 = ReadScalar<std::uint32_t>(kb)) {
+            key = *k32;
         } else {
             return {.status = WindowsEtwDecodeStatus::Rejected,
                     .error = WindowsEtwDecodeError::InvalidProcessKeySize};
         }
-    } else if (property.status != ProcessPropertyReadStatus::NotFound) {
-        return PropertyFailure(property, WindowsEtwDecodeError::InvalidProcessKeySize);
+    } else if (prop.status != ProcessPropertyReadStatus::NotFound) {
+        return PropFail(prop, WindowsEtwDecodeError::InvalidProcessKeySize);
     }
 
-    property = property_reader_.Read(record, ProcessEtwProperty::ProcessId, scalar_buffer_);
-    if (property.status != ProcessPropertyReadStatus::Success) {
-        return PropertyFailure(property, WindowsEtwDecodeError::InvalidProcessIdSize);
+    prop = property_reader_.Read(record, ProcessEtwProperty::ProcessId, scalar_buffer_);
+    if (prop.status != ProcessPropertyReadStatus::Success) {
+        return PropFail(prop, WindowsEtwDecodeError::InvalidProcessIdSize);
     }
     const auto pid = ReadScalar<std::uint32_t>(
-        std::span<const std::byte>{scalar_buffer_}.first(property.bytes_written));
-    if (!pid.has_value()) {
+        std::span<const std::byte>{scalar_buffer_}.first(prop.bytes_written));
+    if (!pid) {
         return {.status = WindowsEtwDecodeStatus::Rejected,
                 .error = WindowsEtwDecodeError::InvalidProcessIdSize};
     }
-
-    if (opcode == kProcessEndOpcode) {
+    if (op == 2U) {
         return {.status = WindowsEtwDecodeStatus::Decoded,
-                .event = process::ProcessEndObservation{.pid = pid.value(),
-                                                        .observed_at = observed_at,
-                                                        .kernel_process_key = process_key}};
+                .event = process::ProcessEndObservation{*pid, observed_at, key}};
     }
-
-    std::string image_hint;
-    property = property_reader_.Read(record, ProcessEtwProperty::ImageFileName, image_buffer_);
-    if (property.status == ProcessPropertyReadStatus::Success) {
-        const auto converted = ConvertAnsiImage(
-            std::span<const std::byte>{image_buffer_}.first(property.bytes_written));
-        if (converted.error != WindowsEtwDecodeError::None) {
-            return {.status = WindowsEtwDecodeStatus::Rejected,
-                    .error = converted.error,
-                    .win32_error = converted.win32_error};
+    std::string hint;
+    prop = property_reader_.Read(record, ProcessEtwProperty::ImageFileName, image_buffer_);
+    if (prop.status == ProcessPropertyReadStatus::Success) {
+        const auto conv =
+            ConvertAnsiImage(std::span<const std::byte>{image_buffer_}.first(prop.bytes_written));
+        if (conv.err != WindowsEtwDecodeError::None) {
+            return {WindowsEtwDecodeStatus::Rejected, conv.err, conv.win32, std::nullopt};
         }
-        image_hint = converted.value;
-    } else if (property.status != ProcessPropertyReadStatus::NotFound) {
-        return PropertyFailure(property, WindowsEtwDecodeError::ImageTooLong);
+        hint = conv.val;
+    } else if (prop.status != ProcessPropertyReadStatus::NotFound) {
+        return PropFail(prop, WindowsEtwDecodeError::ImageTooLong);
     }
-
     return {.status = WindowsEtwDecodeStatus::Decoded,
-            .event = process::ProcessStartObservation{
-                .pid = pid.value(),
-                .observed_at = observed_at,
-                .kernel_process_key = process_key,
-                .image_name_hint = std::move(image_hint),
-                .kind = opcode == kProcessDcStartOpcode ? process::ProcessStartKind::Rundown
-                                                        : process::ProcessStartKind::Started}};
+            .event =
+                process::ProcessStartObservation{*pid, observed_at, key, std::move(hint),
+                                                 op == 3U ? process::ProcessStartKind::Rundown
+                                                          : process::ProcessStartKind::Started}};
 }
 
 const GUID& TcpIpProviderId() noexcept {
     return kTcpIpProvider;
 }
-
 const GUID& UdpIpProviderId() noexcept {
     return kUdpIpProvider;
 }
-
 const GUID& ProcessProviderId() noexcept {
     return kProcessProvider;
 }
-
 const GUID& EventTraceProviderId() noexcept {
     return kEventTraceProvider;
 }

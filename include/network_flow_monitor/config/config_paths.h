@@ -9,8 +9,6 @@ namespace nfm::config {
     const std::filesystem::path& executable_path);
 [[nodiscard]] std::filesystem::path PortableLogDirectory(
     const std::filesystem::path& executable_path);
-[[nodiscard]] std::filesystem::path PortableWebView2UserDataDirectory(
-    const std::filesystem::path& executable_path);
 [[nodiscard]] std::filesystem::path PortableConfigPath(
     const std::filesystem::path& executable_path);
 [[nodiscard]] std::filesystem::path PortableTrafficHistoryPath(

@@ -81,11 +81,8 @@ install_manifest.txt
 *.gcno
 /coverage/
 
-# Node / Frontend
+# Node tooling
 node_modules/
-/apps/nfm-ui/dist/
-/apps/nfm-ui/node_modules/
-/apps/nfm-ui/.vite/
 *.tsbuildinfo
 
 # Local runtime configuration

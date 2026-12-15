@@ -2,9 +2,9 @@
 
 ## 核心架构基线
 
-- **产品拓扑**：普通权限 `NetworkFlowMonitor.exe`（C++20 / Win32 / Direct2D / WebView2）+ 便携式 `nfm-collector.exe`（C++20 / ETW）+ `apps/nfm-ui`（React 19 / TypeScript / Tailwind CSS，用于设置中心）。
-- **通信与安全**：Protocol V1（12-byte LE header + 256 KiB UTF-8 JSON）、owner-scoped Named Pipe、版本化 allow-list Native/Web Bridge；支持按需动态原生 UAC 提权与一次性 ETW 持久授权。
-- **质量门禁**：统一入口 `tools/quality.ps1`（`-Mode Fast` / `-Mode Full`），覆盖 `clang-format`、`clang-tidy`、MSVC `/W4 /WX /permissive- /sdl` & `/analyze`、ESLint/Prettier/TypeScript、C++ 与前端单测及 CPack 打包。
+- **产品拓扑**：单进程纯原生 `NetworkFlowMonitor.exe`（C++20 / Win32 / Direct2D / DirectWrite / ETW），内置 `InProcessCollector`、`NativeMonitorSurface`、`NativeSettingsWindow` 与 `TaskbarSpeedWindow`。
+- **权限与安全**：默认普通用户权限运行，支持 `--authorize-etw` 一次性 ETW 持久授权及 `--elevated-session` 按需提权回退；配置与历史采用静态 `yyjson` 原子持久化。
+- **质量门禁**：统一入口 `tools/quality.ps1`（`-Mode Fast` / `-Mode Full`），覆盖 `clang-format`、`clang-tidy`、MSVC `/W4 /WX /permissive- /sdl` & `/analyze`、C++ 无头单测（Debug/Release）及 CPack 打包。
 
 ## 版本里程碑
 
@@ -54,3 +54,11 @@
 - **挂起约束**：WebView2 仅在首次导航完成且当前没有进行中的导航时进入挂起；关闭/回收路径的隐藏态内存优化保持不变。
 - **加载看门狗**：设置加载层新增导航停滞（10 秒）与控制器创建停滞（60 秒）看门狗；先重新加载卡住的控制器，连续两次恢复失败后释放控制器并在加载层显示明确的失败提示，下一次打开设置立即重建并重试，不再无限转圈。
 - **诊断**：WebView2 环境/控制器创建失败、设置冷启动以及每次停滞恢复均写入 `nfm-host.log`。
+
+### v0.4.0 — 单进程纯原生 Direct2D 架构迁移与全量门禁收敛
+
+- **架构收敛**：移除 WebView2 / `apps/nfm-ui` 前端及独立 `nfm-collector.exe` / Named Pipe IPC，将 ETW 采集（`InProcessCollector`）与 4 标签设置中心（`NativeSettingsWindow` + `SettingsViewModel`）合入单文件 `NetworkFlowMonitor.exe`。
+- **静态分析与质量门禁修复**：清零 10 个源文件与测试文件中的全部 59 项 `clang-tidy` 告警（涵盖参数防误换、嵌套三元表达式、WRL `ComPtr` 显式判空、异常逃逸与 `std::forward` 转发、`std::optional` 边界校验等）以及 `tests/collector_tests.cpp` 的 MSVC `/analyze` `C6262` 栈帧过大告警。
+- **运行期联动补齐**：在 `ProductHost` 中补齐设置中心开启时的实时连接应用列表与历史流量自动刷新、面板态排名快照即时重绘，以及配置变更/标签切换后的自适应时钟升频，使 `tools/quality.ps1 -Mode Full`（14 项检查）与 `tools/package.ps1 -Configuration Release` 全部零告警通过。
+- **原生设置中心视觉对齐**：对齐 `NativeSettingsWindow` 页面高度与滚动边界（消除底部空白与切页闪现滚动条）、对称开关滑块与列表行上下留白、流量统计分段底色/Lucide `RefreshCw` 图标/无缝裁剪双色进度条、对角双色预设块、滑块数值间距、排除程序计数徽章定位、关闭按钮尺寸，以及版本行“发现新版本: vX.Y.Z / 已是最新 / 更新失败”状态徽章。
+- **采集器日志贯通**：`ProductHost` 初始化时为进程内 ETW 会话打开 `logs/nfm-collector.log`（1 MiB 上限、轮转 `.1`），关停时关闭，使会话启停、投递停滞与致命失败与宿主诊断日志同时可查。

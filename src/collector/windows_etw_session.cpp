@@ -18,60 +18,52 @@ namespace nfm::collector {
 namespace {
 
 constexpr wchar_t kSessionName[] = L"NetworkFlowMonitor.SystemTrace";
-// 64 TCP segments/datagrams over one check window is far above what an idle desktop produces and
-// far below what a realtime consumer would silently swallow.
 constexpr std::uint64_t kMinimumStackActivityForStall = 64U;
 constexpr GUID kSessionId = {.Data1 = 0x1473ea71U,
                              .Data2 = 0xa063U,
                              .Data3 = 0x4396U,
                              .Data4 = {0x8eU, 0xa1U, 0xe3U, 0xd1U, 0xedU, 0xe8U, 0x0aU, 0xf7U}};
 
-std::size_t PropertiesBufferSize() noexcept {
-    return sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName);
+PEVENT_TRACE_PROPERTIES Properties(std::vector<std::byte>& buf) noexcept {
+    return reinterpret_cast<PEVENT_TRACE_PROPERTIES>(buf.data());
 }
 
-PEVENT_TRACE_PROPERTIES Properties(std::vector<std::byte>& buffer) noexcept {
-    return reinterpret_cast<PEVENT_TRACE_PROPERTIES>(buffer.data());
-}
-
-WindowsEtwSessionError ClassifyStartError(ULONG status) noexcept {
-    if (status == ERROR_ALREADY_EXISTS) {
+WindowsEtwSessionError ClassifyStartError(ULONG st) noexcept {
+    if (st == ERROR_ALREADY_EXISTS) {
         return WindowsEtwSessionError::AlreadyExists;
     }
-    if (status == ERROR_ACCESS_DENIED || status == ERROR_PRIVILEGE_NOT_HELD) {
+    if (st == ERROR_ACCESS_DENIED || st == ERROR_PRIVILEGE_NOT_HELD) {
         return WindowsEtwSessionError::AccessDenied;
     }
     return WindowsEtwSessionError::StartFailed;
 }
 
-void RecordSchemaValue(std::atomic_uint32_t& mask, std::uint8_t value) noexcept {
-    if (value < 32U) {
-        mask.fetch_or(1U << value);
+void RecordMaskBit(std::atomic_uint32_t& mask, std::uint8_t val) noexcept {
+    if (val < 32U) {
+        mask.fetch_or(1U << val);
     }
 }
 
 struct SchemaMaskWriters final {
     std::atomic_uint32_t& versions;
     std::atomic_uint32_t& opcodes;
-    std::atomic_uint32_t& version2_opcodes;
-    std::atomic_uint32_t& version3_opcodes;
-    std::atomic_uint32_t& version4_opcodes;
+    std::atomic_uint32_t& v2_opcodes;
+    std::atomic_uint32_t& v3_opcodes;
+    std::atomic_uint32_t& v4_opcodes;
 };
 
-void RecordSchema(const SchemaMaskWriters masks, const EVENT_DESCRIPTOR& descriptor) noexcept {
-    RecordSchemaValue(masks.versions, descriptor.Version);
-    RecordSchemaValue(masks.opcodes, descriptor.Opcode);
-    if (descriptor.Version == 2U) {
-        RecordSchemaValue(masks.version2_opcodes, descriptor.Opcode);
-    } else if (descriptor.Version == 3U) {
-        RecordSchemaValue(masks.version3_opcodes, descriptor.Opcode);
-    } else if (descriptor.Version == 4U) {
-        RecordSchemaValue(masks.version4_opcodes, descriptor.Opcode);
+void RecordSchema(SchemaMaskWriters m, const EVENT_DESCRIPTOR& d) noexcept {
+    RecordMaskBit(m.versions, d.Version);
+    RecordMaskBit(m.opcodes, d.Opcode);
+    if (d.Version == 2U) {
+        RecordMaskBit(m.v2_opcodes, d.Opcode);
+    } else if (d.Version == 3U) {
+        RecordMaskBit(m.v3_opcodes, d.Opcode);
+    } else if (d.Version == 4U) {
+        RecordMaskBit(m.v4_opcodes, d.Opcode);
     }
 }
 
-// Logging allocates; these call sites live in noexcept ETW entry points, so the formatting must
-// never escape as an exception.
 void LogSessionError(std::string_view what, ULONG code) noexcept {
     try {
         WriteCollectorLog(CollectorLogSeverity::Error,
@@ -87,32 +79,27 @@ ULONG WindowsEtwApi::StartController(PTRACEHANDLE handle, LPCWSTR name,
     static_cast<void>(EnableCollectorPrivileges());
     return StartTraceW(handle, name, properties);
 }
-
 TRACEHANDLE WindowsEtwApi::OpenConsumer(PEVENT_TRACE_LOGFILEW logfile) noexcept {
     return OpenTraceW(logfile);
 }
-
 ULONG WindowsEtwApi::ProcessConsumer(PTRACEHANDLE handle) noexcept {
     return ProcessTrace(handle, 1U, nullptr, nullptr);
 }
-
 ULONG WindowsEtwApi::ControlController(TRACEHANDLE handle, LPCWSTR name,
                                        PEVENT_TRACE_PROPERTIES properties,
                                        ULONG control_code) noexcept {
     return ControlTraceW(handle, name, properties, control_code);
 }
-
 ULONG WindowsEtwApi::CloseConsumer(TRACEHANDLE handle) noexcept {
     return CloseTrace(handle);
 }
-
 bool WindowsEtwSessionResult::ok() const noexcept {
     return error == WindowsEtwSessionError::None;
 }
 
 WindowsEtwSession::WindowsEtwSession(EtwApi& api, WindowsEtwSessionOptions options)
     : api_{api}, options_{options}, decoder_{property_reader_}, core_{process_probe_},
-      properties_buffer_(PropertiesBufferSize()) {
+      properties_buffer_(sizeof(EVENT_TRACE_PROPERTIES) + sizeof(kSessionName)) {
     PrepareProperties();
 }
 
@@ -133,37 +120,34 @@ WindowsEtwSessionResult WindowsEtwSession::Start() noexcept {
     fatal_callback_.store(false);
     latest_log_buffers_lost_.store(0U);
     latest_realtime_buffers_lost_.store(0U);
-    tcp_version_mask_.store(0U);
-    tcp_opcode_mask_.store(0U);
-    tcp_version2_opcode_mask_.store(0U);
-    tcp_version3_opcode_mask_.store(0U);
-    tcp_version4_opcode_mask_.store(0U);
-    udp_version_mask_.store(0U);
-    udp_opcode_mask_.store(0U);
-    udp_version2_opcode_mask_.store(0U);
-    udp_version3_opcode_mask_.store(0U);
-    udp_version4_opcode_mask_.store(0U);
-    process_version_mask_.store(0U);
-    process_opcode_mask_.store(0U);
-    process_version2_opcode_mask_.store(0U);
-    process_version3_opcode_mask_.store(0U);
-    process_version4_opcode_mask_.store(0U);
+    for (auto* m : {&tcp_version_mask_, &tcp_opcode_mask_, &tcp_version2_opcode_mask_,
+                    &tcp_version3_opcode_mask_, &tcp_version4_opcode_mask_, &udp_version_mask_,
+                    &udp_opcode_mask_, &udp_version2_opcode_mask_, &udp_version3_opcode_mask_,
+                    &udp_version4_opcode_mask_, &process_version_mask_, &process_opcode_mask_,
+                    &process_version2_opcode_mask_, &process_version3_opcode_mask_,
+                    &process_version4_opcode_mask_}) {
+        m->store(0U);
+    }
     statistics_ = {};
     PrepareProperties();
+
+    auto fail_start = [&](CollectorErrorDomain dom, CollectorErrorStage stg, ULONG code,
+                          WindowsEtwSessionError err,
+                          bool fatal) noexcept -> WindowsEtwSessionResult {
+        const std::scoped_lock core_lock{core_mutex_};
+        core_.RecordExternalError({dom, stg, code}, fatal, false, false);
+        return {.error = err, .win32_error = code};
+    };
 
     ULONG status =
         api_.StartController(&controller_handle_, kSessionName, Properties(properties_buffer_));
     if (status == ERROR_ALREADY_EXISTS &&
         options_.existing_session_policy == ExistingSessionPolicy::StopAndRetry) {
-        const ULONG recovery = api_.ControlController(
-            0U, kSessionName, Properties(properties_buffer_), EVENT_TRACE_CONTROL_STOP);
-        if (recovery != ERROR_SUCCESS && recovery != ERROR_WMI_INSTANCE_NOT_FOUND) {
-            std::scoped_lock core_lock{core_mutex_};
-            core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                                       .stage = CollectorErrorStage::StopSession,
-                                       .code = recovery},
-                                      false, false, false);
-            return {.error = WindowsEtwSessionError::StopFailed, .win32_error = recovery};
+        const ULONG rec = api_.ControlController(0U, kSessionName, Properties(properties_buffer_),
+                                                 EVENT_TRACE_CONTROL_STOP);
+        if (rec != ERROR_SUCCESS && rec != ERROR_WMI_INSTANCE_NOT_FOUND) {
+            return fail_start(CollectorErrorDomain::Etw, CollectorErrorStage::StopSession, rec,
+                              WindowsEtwSessionError::StopFailed, false);
         }
         PrepareProperties();
         status =
@@ -171,12 +155,8 @@ WindowsEtwSessionResult WindowsEtwSession::Start() noexcept {
     }
     if (status != ERROR_SUCCESS) {
         LogSessionError("ETW session start failed", status);
-        std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                                   .stage = CollectorErrorStage::StartSession,
-                                   .code = status},
-                                  true, false, false);
-        return {.error = ClassifyStartError(status), .win32_error = status};
+        return fail_start(CollectorErrorDomain::Etw, CollectorErrorStage::StartSession, status,
+                          ClassifyStartError(status), true);
     }
 
     logfile_ = {};
@@ -187,47 +167,29 @@ WindowsEtwSessionResult WindowsEtwSession::Start() noexcept {
     logfile_.Context = this;
     consumer_handle_ = api_.OpenConsumer(&logfile_);
     if (consumer_handle_ == INVALID_PROCESSTRACE_HANDLE) {
-        const auto error = GetLastError();
+        const auto err = GetLastError();
         static_cast<void>(StopPartial());
-        std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Win32,
-                                   .stage = CollectorErrorStage::OpenConsumer,
-                                   .code = error},
-                                  true, false, false);
-        return {.error = WindowsEtwSessionError::OpenFailed, .win32_error = error};
+        return fail_start(CollectorErrorDomain::Win32, CollectorErrorStage::OpenConsumer, err,
+                          WindowsEtwSessionError::OpenFailed, true);
     }
 
     if (options_.simulate_worker_start_failure) {
         static_cast<void>(StopPartial());
-        std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Internal,
-                                   .stage = CollectorErrorStage::ProcessTrace,
-                                   .code = ERROR_NOT_ENOUGH_MEMORY},
-                                  true, false, false);
-        return {.error = WindowsEtwSessionError::WorkerStartFailed,
-                .win32_error = ERROR_NOT_ENOUGH_MEMORY};
+        return fail_start(CollectorErrorDomain::Internal, CollectorErrorStage::ProcessTrace,
+                          ERROR_NOT_ENOUGH_MEMORY, WindowsEtwSessionError::WorkerStartFailed, true);
     }
     try {
-        const TRACEHANDLE processing_handle = consumer_handle_;
-        worker_ = std::jthread{[this, processing_handle] { ProcessWorker(processing_handle); }};
-    } catch (const std::system_error& error) {
+        const TRACEHANDLE h = consumer_handle_;
+        worker_ = std::jthread{[this, h] { ProcessWorker(h); }};
+    } catch (const std::system_error& e) {
         static_cast<void>(StopPartial());
-        const auto error_code = static_cast<std::uint32_t>(error.code().value());
-        std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Internal,
-                                   .stage = CollectorErrorStage::ProcessTrace,
-                                   .code = error_code},
-                                  true, false, false);
-        return {.error = WindowsEtwSessionError::WorkerStartFailed, .win32_error = error_code};
+        return fail_start(CollectorErrorDomain::Internal, CollectorErrorStage::ProcessTrace,
+                          static_cast<ULONG>(e.code().value()),
+                          WindowsEtwSessionError::WorkerStartFailed, true);
     } catch (...) {
         static_cast<void>(StopPartial());
-        std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Internal,
-                                   .stage = CollectorErrorStage::ProcessTrace,
-                                   .code = ERROR_NOT_ENOUGH_MEMORY},
-                                  true, false, false);
-        return {.error = WindowsEtwSessionError::WorkerStartFailed,
-                .win32_error = ERROR_NOT_ENOUGH_MEMORY};
+        return fail_start(CollectorErrorDomain::Internal, CollectorErrorStage::ProcessTrace,
+                          ERROR_NOT_ENOUGH_MEMORY, WindowsEtwSessionError::WorkerStartFailed, true);
     }
     running_ = true;
     {
@@ -243,64 +205,56 @@ WindowsEtwSessionResult WindowsEtwSession::FlushAndQuery() noexcept {
     if (!running_) {
         return {.error = WindowsEtwSessionError::NotRunning};
     }
-    PrepareProperties();
-    ULONG status =
-        api_.ControlController(controller_handle_, kSessionName, Properties(properties_buffer_),
-                               EVENT_TRACE_CONTROL_FLUSH);
-    if (status != ERROR_SUCCESS) {
-        const bool session_lost = status == ERROR_WMI_INSTANCE_NOT_FOUND;
-        if (session_lost) {
-            WriteCollectorLog(
-                CollectorLogSeverity::Error,
-                "ETW session disappeared (flush returned ERROR_WMI_INSTANCE_NOT_FOUND)");
+    auto control_step = [&](ULONG code, CollectorErrorStage stg, WindowsEtwSessionError err,
+                            const char* verb) noexcept -> WindowsEtwSessionResult {
+        PrepareProperties();
+        const ULONG st = api_.ControlController(controller_handle_, kSessionName,
+                                                Properties(properties_buffer_), code);
+        if (st == ERROR_SUCCESS) {
+            return {};
+        }
+        const bool lost = (st == ERROR_WMI_INSTANCE_NOT_FOUND);
+        if (lost) {
+            try {
+                WriteCollectorLog(CollectorLogSeverity::Error,
+                                  std::string{"ETW session disappeared ("} + verb +
+                                      " returned ERROR_WMI_INSTANCE_NOT_FOUND)");
+            } catch (...) {
+            }
         }
         const std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                                   .stage = CollectorErrorStage::FlushSession,
-                                   .code = status},
-                                  session_lost, false, session_lost);
-        return {.error = WindowsEtwSessionError::FlushFailed, .win32_error = status};
+        core_.RecordExternalError({CollectorErrorDomain::Etw, stg, st}, lost, false, lost);
+        return {.error = err, .win32_error = st};
+    };
+    if (const auto r = control_step(EVENT_TRACE_CONTROL_FLUSH, CollectorErrorStage::FlushSession,
+                                    WindowsEtwSessionError::FlushFailed, "flush");
+        !r.ok()) {
+        return r;
     }
-    PrepareProperties();
-    status = api_.ControlController(controller_handle_, kSessionName,
-                                    Properties(properties_buffer_), EVENT_TRACE_CONTROL_QUERY);
-    if (status != ERROR_SUCCESS) {
-        const bool session_lost = status == ERROR_WMI_INSTANCE_NOT_FOUND;
-        if (session_lost) {
-            WriteCollectorLog(
-                CollectorLogSeverity::Error,
-                "ETW session disappeared (query returned ERROR_WMI_INSTANCE_NOT_FOUND)");
-        }
-        const std::scoped_lock core_lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                                   .stage = CollectorErrorStage::QuerySession,
-                                   .code = status},
-                                  session_lost, false, session_lost);
-        return {.error = WindowsEtwSessionError::QueryFailed, .win32_error = status};
+    if (const auto r = control_step(EVENT_TRACE_CONTROL_QUERY, CollectorErrorStage::QuerySession,
+                                    WindowsEtwSessionError::QueryFailed, "query");
+        !r.ok()) {
+        return r;
     }
-    const auto* properties = Properties(properties_buffer_);
-    statistics_.number_of_buffers = properties->NumberOfBuffers;
-    statistics_.buffer_size_kib = properties->BufferSize;
-    statistics_.loss = {.events_lost = properties->EventsLost,
-                        .log_buffers_lost = properties->LogBuffersLost,
-                        .realtime_buffers_lost = properties->RealTimeBuffersLost};
-    latest_log_buffers_lost_.store(statistics_.loss.log_buffers_lost);
-    latest_realtime_buffers_lost_.store(statistics_.loss.realtime_buffers_lost);
+    const auto* p = Properties(properties_buffer_);
+    statistics_ = {.number_of_buffers = p->NumberOfBuffers,
+                   .buffer_size_kib = p->BufferSize,
+                   .loss = {.events_lost = p->EventsLost,
+                            .log_buffers_lost = p->LogBuffersLost,
+                            .realtime_buffers_lost = p->RealTimeBuffersLost}};
+    latest_log_buffers_lost_.store(p->LogBuffersLost);
+    latest_realtime_buffers_lost_.store(p->RealTimeBuffersLost);
     const std::scoped_lock core_lock{core_mutex_};
     core_.UpdateEtwStatistics(statistics_.loss);
     return {};
 }
 
-bool IsEtwDeliveryStalled(const EtwDeliverySample& previous,
-                          const EtwDeliverySample& current) noexcept {
-    if (current.stack_activity < previous.stack_activity ||
-        current.events_received < previous.events_received) {
-        // A counter reset means a new session epoch, not a stall.
+bool IsEtwDeliveryStalled(const EtwDeliverySample& prev, const EtwDeliverySample& cur) noexcept {
+    if (cur.stack_activity < prev.stack_activity || cur.events_received < prev.events_received) {
         return false;
     }
-    const auto stack_delta = current.stack_activity - previous.stack_activity;
-    const auto event_delta = current.events_received - previous.events_received;
-    return stack_delta >= kMinimumStackActivityForStall && event_delta == 0U;
+    return (cur.stack_activity - prev.stack_activity) >= kMinimumStackActivityForStall &&
+           (cur.events_received - prev.events_received) == 0U;
 }
 
 void WindowsEtwSession::MarkDeliveryStalled(std::uint64_t stack_activity_delta) noexcept {
@@ -311,10 +265,9 @@ void WindowsEtwSession::MarkDeliveryStalled(std::uint64_t stack_activity_delta) 
     } catch (...) {
     }
     const std::scoped_lock lock{core_mutex_};
-    core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                               .stage = CollectorErrorStage::ProcessTrace,
-                               .code = ERROR_NO_DATA},
-                              true, false, true);
+    core_.RecordExternalError(
+        {CollectorErrorDomain::Etw, CollectorErrorStage::ProcessTrace, ERROR_NO_DATA}, true, false,
+        true);
 }
 
 WindowsEtwSessionResult WindowsEtwSession::Stop() noexcept {
@@ -323,22 +276,21 @@ WindowsEtwSessionResult WindowsEtwSession::Stop() noexcept {
         return {};
     }
     stop_requested_.store(true);
-    ULONG first_error = ERROR_SUCCESS;
+    ULONG first_err = ERROR_SUCCESS;
     if (controller_handle_ != 0U) {
         PrepareProperties();
-        const ULONG status =
+        const ULONG st =
             api_.ControlController(controller_handle_, kSessionName, Properties(properties_buffer_),
                                    EVENT_TRACE_CONTROL_STOP);
-        if (status != ERROR_SUCCESS && status != ERROR_WMI_INSTANCE_NOT_FOUND) {
-            first_error = status;
+        if (st != ERROR_SUCCESS && st != ERROR_WMI_INSTANCE_NOT_FOUND) {
+            first_err = st;
         }
         controller_handle_ = 0U;
     }
     if (consumer_handle_ != INVALID_PROCESSTRACE_HANDLE) {
-        const ULONG status = api_.CloseConsumer(consumer_handle_);
-        if (status != ERROR_SUCCESS && status != ERROR_CTX_CLOSE_PENDING &&
-            first_error == ERROR_SUCCESS) {
-            first_error = status;
+        const ULONG st = api_.CloseConsumer(consumer_handle_);
+        if (st != ERROR_SUCCESS && st != ERROR_CTX_CLOSE_PENDING && first_err == ERROR_SUCCESS) {
+            first_err = st;
         }
         consumer_handle_ = INVALID_PROCESSTRACE_HANDLE;
     }
@@ -346,13 +298,12 @@ WindowsEtwSessionResult WindowsEtwSession::Stop() noexcept {
         worker_.join();
     }
     running_ = false;
-    std::scoped_lock core_lock{core_mutex_};
-    if (first_error != ERROR_SUCCESS) {
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                                   .stage = CollectorErrorStage::StopSession,
-                                   .code = first_error},
-                                  false, false, false);
-        return {.error = WindowsEtwSessionError::StopFailed, .win32_error = first_error};
+    const std::scoped_lock core_lock{core_mutex_};
+    if (first_err != ERROR_SUCCESS) {
+        core_.RecordExternalError(
+            {CollectorErrorDomain::Etw, CollectorErrorStage::StopSession, first_err}, false, false,
+            false);
+        return {.error = WindowsEtwSessionError::StopFailed, .win32_error = first_err};
     }
     core_.SetState(CollectorState::Stopped);
     WriteCollectorLog(CollectorLogSeverity::Info, "ETW realtime session stopped");
@@ -360,98 +311,75 @@ WindowsEtwSessionResult WindowsEtwSession::Stop() noexcept {
 }
 
 CollectorHealth WindowsEtwSession::health() const noexcept {
-    std::scoped_lock lock{core_mutex_};
+    const std::scoped_lock lock{core_mutex_};
     return core_.health();
 }
-
 std::size_t WindowsEtwSession::active_process_count() const noexcept {
-    std::scoped_lock lock{core_mutex_};
+    const std::scoped_lock lock{core_mutex_};
     return core_.active_process_count();
 }
-
 WindowsEtwSessionStatistics WindowsEtwSession::statistics() const noexcept {
-    std::scoped_lock lock{lifecycle_mutex_};
+    const std::scoped_lock lock{lifecycle_mutex_};
     return statistics_;
 }
-
 WindowsEtwSchemaObservations WindowsEtwSession::observed_schemas() const noexcept {
     return {
-        .tcp = {.version_mask = tcp_version_mask_.load(),
-                .opcode_mask = tcp_opcode_mask_.load(),
-                .version2_opcode_mask = tcp_version2_opcode_mask_.load(),
-                .version3_opcode_mask = tcp_version3_opcode_mask_.load(),
-                .version4_opcode_mask = tcp_version4_opcode_mask_.load()},
-        .udp = {.version_mask = udp_version_mask_.load(),
-                .opcode_mask = udp_opcode_mask_.load(),
-                .version2_opcode_mask = udp_version2_opcode_mask_.load(),
-                .version3_opcode_mask = udp_version3_opcode_mask_.load(),
-                .version4_opcode_mask = udp_version4_opcode_mask_.load()},
-        .process = {.version_mask = process_version_mask_.load(),
-                    .opcode_mask = process_opcode_mask_.load(),
-                    .version2_opcode_mask = process_version2_opcode_mask_.load(),
-                    .version3_opcode_mask = process_version3_opcode_mask_.load(),
-                    .version4_opcode_mask = process_version4_opcode_mask_.load()},
+        .tcp = {tcp_version_mask_.load(), tcp_opcode_mask_.load(), tcp_version2_opcode_mask_.load(),
+                tcp_version3_opcode_mask_.load(), tcp_version4_opcode_mask_.load()},
+        .udp = {udp_version_mask_.load(), udp_opcode_mask_.load(), udp_version2_opcode_mask_.load(),
+                udp_version3_opcode_mask_.load(), udp_version4_opcode_mask_.load()},
+        .process = {process_version_mask_.load(), process_opcode_mask_.load(),
+                    process_version2_opcode_mask_.load(), process_version3_opcode_mask_.load(),
+                    process_version4_opcode_mask_.load()},
     };
 }
-
 ranking::CounterSnapshot WindowsEtwSession::MakeSnapshot(
     std::chrono::steady_clock::time_point captured_at) const {
-    std::scoped_lock lock{core_mutex_};
+    const std::scoped_lock lock{core_mutex_};
     return core_.MakeSnapshot(captured_at);
 }
-
 void WindowsEtwSession::AdvanceWatermarkToWallClock() noexcept {
-    FILETIME file_time{};
-    ::GetSystemTimePreciseAsFileTime(&file_time);
-    const auto watermark = process::FileTimeToTraceTimePoint(file_time);
-    if (!watermark.has_value()) {
-        return;
+    FILETIME ft{};
+    ::GetSystemTimePreciseAsFileTime(&ft);
+    if (const auto wm = process::FileTimeToTraceTimePoint(ft)) {
+        const std::scoped_lock lock{core_mutex_};
+        static_cast<void>(core_.AdvanceWatermark(*wm));
     }
-    std::scoped_lock lock{core_mutex_};
-    static_cast<void>(core_.AdvanceWatermark(*watermark));
 }
-
 void WINAPI WindowsEtwSession::EventRecordCallback(PEVENT_RECORD record) noexcept {
-    if (record == nullptr || record->UserContext == nullptr) {
-        return;
+    if (record != nullptr && record->UserContext != nullptr) {
+        static_cast<WindowsEtwSession*>(record->UserContext)->OnEvent(*record);
     }
-    static_cast<WindowsEtwSession*>(record->UserContext)->OnEvent(*record);
 }
-
 ULONG WINAPI WindowsEtwSession::BufferCallback(PEVENT_TRACE_LOGFILEW logfile) noexcept {
-    if (logfile == nullptr || logfile->Context == nullptr) {
-        return FALSE;
-    }
-    return static_cast<WindowsEtwSession*>(logfile->Context)->OnBuffer(*logfile);
+    return (logfile != nullptr && logfile->Context != nullptr)
+               ? static_cast<WindowsEtwSession*>(logfile->Context)->OnBuffer(*logfile)
+               : FALSE;
 }
 
 void WindowsEtwSession::ProcessWorker(TRACEHANDLE processing_handle) noexcept {
-    const ULONG status = api_.ProcessConsumer(&processing_handle);
+    const ULONG st = api_.ProcessConsumer(&processing_handle);
     if (stop_requested_.load() || fatal_callback_.load()) {
-        // Shutdown closed the consumer, or a callback already recorded its own fatal error.
         return;
     }
-    // A realtime consumer returns only when the session stops delivering events; unless our own
-    // Stop() asked for it, that is a fatal session end and must be recorded.
-    LogSessionError("ETW consumer returned unexpectedly", status);
-    std::scoped_lock lock{core_mutex_};
-    core_.RecordExternalError({.domain = CollectorErrorDomain::Etw,
-                               .stage = CollectorErrorStage::ProcessTrace,
-                               .code = status},
+    LogSessionError("ETW consumer returned unexpectedly", st);
+    const std::scoped_lock lock{core_mutex_};
+    core_.RecordExternalError({CollectorErrorDomain::Etw, CollectorErrorStage::ProcessTrace, st},
                               true, false, true);
 }
 
 void WindowsEtwSession::OnEvent(const EVENT_RECORD& record) noexcept {
     try {
-        if (IsEqualGUID(record.EventHeader.ProviderId, TcpIpProviderId()) != FALSE) {
+        const auto& pid = record.EventHeader.ProviderId;
+        if (IsEqualGUID(pid, TcpIpProviderId()) != FALSE) {
             RecordSchema({tcp_version_mask_, tcp_opcode_mask_, tcp_version2_opcode_mask_,
                           tcp_version3_opcode_mask_, tcp_version4_opcode_mask_},
                          record.EventHeader.EventDescriptor);
-        } else if (IsEqualGUID(record.EventHeader.ProviderId, UdpIpProviderId()) != FALSE) {
+        } else if (IsEqualGUID(pid, UdpIpProviderId()) != FALSE) {
             RecordSchema({udp_version_mask_, udp_opcode_mask_, udp_version2_opcode_mask_,
                           udp_version3_opcode_mask_, udp_version4_opcode_mask_},
                          record.EventHeader.EventDescriptor);
-        } else if (IsEqualGUID(record.EventHeader.ProviderId, ProcessProviderId()) != FALSE) {
+        } else if (IsEqualGUID(pid, ProcessProviderId()) != FALSE) {
             RecordSchema({process_version_mask_, process_opcode_mask_,
                           process_version2_opcode_mask_, process_version3_opcode_mask_,
                           process_version4_opcode_mask_},
@@ -461,77 +389,65 @@ void WindowsEtwSession::OnEvent(const EVENT_RECORD& record) noexcept {
             throw std::bad_alloc{};
         }
         const auto decoded = decoder_.Decode(record);
-        std::scoped_lock lock{core_mutex_};
+        const std::scoped_lock lock{core_mutex_};
         if (decoded.status == WindowsEtwDecodeStatus::Ignored) {
             core_.RecordEtwEvent(CollectorEventDisposition::Ignored);
             return;
         }
         if (decoded.status == WindowsEtwDecodeStatus::Rejected) {
-            const bool unsupported = decoded.error == WindowsEtwDecodeError::UnsupportedVersion;
-            core_.RecordEtwEvent(unsupported ? CollectorEventDisposition::UnsupportedSchema
-                                             : CollectorEventDisposition::Malformed);
+            core_.RecordEtwEvent(decoded.error == WindowsEtwDecodeError::UnsupportedVersion
+                                     ? CollectorEventDisposition::UnsupportedSchema
+                                     : CollectorEventDisposition::Malformed);
             return;
         }
         core_.RecordEtwEvent(CollectorEventDisposition::Decoded);
-        if (!decoded.event.has_value()) {
-            core_.RecordExternalError({.domain = CollectorErrorDomain::Internal,
-                                       .stage = CollectorErrorStage::EventCallback,
-                                       .code = ERROR_INVALID_DATA},
+        if (!decoded.event) {
+            core_.RecordExternalError({CollectorErrorDomain::Internal,
+                                       CollectorErrorStage::EventCallback, ERROR_INVALID_DATA},
                                       true, true, true);
             fatal_callback_.store(true);
             return;
         }
-        const auto& event = decoded.event.value();
-        if (const auto* network = std::get_if<NetworkTrafficEvent>(&event)) {
-            static_cast<void>(core_.Consume(*network));
-        } else if (const auto* start = std::get_if<process::ProcessStartObservation>(&event)) {
-            static_cast<void>(core_.Consume(*start));
-        } else if (const auto* end = std::get_if<process::ProcessEndObservation>(&event)) {
-            static_cast<void>(core_.Consume(*end));
-        }
+        std::visit([this](const auto& ev) { static_cast<void>(core_.Consume(ev)); },
+                   *decoded.event);
     } catch (...) {
         fatal_callback_.store(true);
-        std::scoped_lock lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Callback,
-                                   .stage = CollectorErrorStage::EventCallback,
-                                   .code = ERROR_UNHANDLED_EXCEPTION},
+        const std::scoped_lock lock{core_mutex_};
+        core_.RecordExternalError({CollectorErrorDomain::Callback,
+                                   CollectorErrorStage::EventCallback, ERROR_UNHANDLED_EXCEPTION},
                                   true, true, true);
     }
 }
 
 ULONG WindowsEtwSession::OnBuffer(const EVENT_TRACE_LOGFILEW& logfile) noexcept {
     try {
-        // EVENT_TRACE_LOGFILE::CurrentTime stays 0 for realtime consumption, so retention must be
-        // driven by the wall clock instead of the trace clock.
         AdvanceWatermarkToWallClock();
-        std::scoped_lock lock{core_mutex_};
-        core_.UpdateEtwStatistics({.events_lost = logfile.EventsLost,
-                                   .log_buffers_lost = latest_log_buffers_lost_.load(),
-                                   .realtime_buffers_lost = latest_realtime_buffers_lost_.load()});
+        const std::scoped_lock lock{core_mutex_};
+        core_.UpdateEtwStatistics({logfile.EventsLost, latest_log_buffers_lost_.load(),
+                                   latest_realtime_buffers_lost_.load()});
     } catch (...) {
         fatal_callback_.store(true);
-        std::scoped_lock lock{core_mutex_};
-        core_.RecordExternalError({.domain = CollectorErrorDomain::Callback,
-                                   .stage = CollectorErrorStage::BufferCallback,
-                                   .code = ERROR_UNHANDLED_EXCEPTION},
+        const std::scoped_lock lock{core_mutex_};
+        core_.RecordExternalError({CollectorErrorDomain::Callback,
+                                   CollectorErrorStage::BufferCallback, ERROR_UNHANDLED_EXCEPTION},
                                   true, true, true);
     }
-    return stop_requested_.load() || fatal_callback_.load() ? FALSE : TRUE;
+    return (stop_requested_.load() || fatal_callback_.load()) ? FALSE : TRUE;
 }
 
 void WindowsEtwSession::PrepareProperties() noexcept {
     std::ranges::fill(properties_buffer_, std::byte{});
-    auto* properties = Properties(properties_buffer_);
-    properties->Wnode.BufferSize = static_cast<ULONG>(properties_buffer_.size());
-    properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    properties->Wnode.ClientContext = 1U;
-    properties->Wnode.Guid = kSessionId;
-    properties->BufferSize = 64U;
-    properties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
-    properties->FlushTimer = 1U;
-    properties->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_PROCESS;
-    properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-    std::memcpy(properties_buffer_.data() + properties->LoggerNameOffset, kSessionName,
+    auto* p = Properties(properties_buffer_);
+    p->Wnode.BufferSize = static_cast<ULONG>(properties_buffer_.size());
+    p->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    p->Wnode.ClientContext = 1U;
+    p->Wnode.Guid = kSessionId;
+    p->BufferSize = 64U;
+    p->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+    p->FlushTimer = 1U;
+    p->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_PROCESS;
+    p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    std::memcpy(properties_buffer_.data() + p->LoggerNameOffset, kSessionName,
                 sizeof(kSessionName));
 }
 
@@ -553,7 +469,6 @@ WindowsEtwSessionResult WindowsEtwSession::StopPartial() noexcept {
 const wchar_t* WindowsEtwSessionName() noexcept {
     return kSessionName;
 }
-
 const GUID& WindowsEtwSessionId() noexcept {
     return kSessionId;
 }

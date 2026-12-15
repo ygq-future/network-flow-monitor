@@ -10,11 +10,6 @@ std::filesystem::path PortableLogDirectory(const std::filesystem::path& executab
     return executable_path.parent_path() / L"logs";
 }
 
-std::filesystem::path PortableWebView2UserDataDirectory(
-    const std::filesystem::path& executable_path) {
-    return PortableDataDirectory(executable_path) / L"webview2";
-}
-
 std::filesystem::path PortableConfigPath(const std::filesystem::path& executable_path) {
     return PortableDataDirectory(executable_path) / L"config.json";
 }

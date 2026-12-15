@@ -2,8 +2,8 @@
 #define NETWORK_FLOW_MONITOR_HOST_SURFACE_MONITOR_SURFACE_MODEL_H
 
 #include "network_flow_monitor/config/app_config.h"
-#include "network_flow_monitor/host/bridge/bridge_types.h"
 #include "network_flow_monitor/host/coordinator/dock_capsule_coordinator.h"
+#include "network_flow_monitor/host/host_types.h"
 #include "network_flow_monitor/host/surface/surface_animation.h"
 
 #include <chrono>
@@ -35,12 +35,6 @@ enum class SurfaceInteractionAction : std::uint8_t {
     None,
     TogglePin,
     OpenSettings,
-};
-
-struct SurfacePresentationOptions {
-    bool dark_mode{true};
-    bool chinese_locale{false};
-    bool reduced_motion{false};
 };
 
 struct SurfaceVisibilityState {
@@ -141,10 +135,10 @@ class MonitorSurfaceModel {
 
     void set_config(const config::AppConfig& config, SurfacePresentationOptions options);
     void set_surface_state(SurfaceVisibilityState state);
-    void on_traffic_tick(const bridge::TrafficTickDto& tick);
-    void on_ranking_snapshot(const bridge::RankingSnapshotDto& snapshot);
-    void on_collector_status(const bridge::CollectorStatusDto& status);
-    void on_session_reset(const bridge::SessionResetDto& reset);
+    void on_traffic_tick(const TrafficTick& tick);
+    void on_ranking_snapshot(const RankingSnapshot& snapshot);
+    void on_collector_status(const CollectorStatus& status);
+    void on_session_reset(const SessionReset& reset);
 
     void set_canvas_width_dip(float width_dip) noexcept;
     bool advance(std::chrono::milliseconds elapsed) noexcept;
@@ -213,9 +207,9 @@ class MonitorSurfaceModel {
     SurfacePresentationOptions options_{};
     SurfaceVisibilityState surface_{};
 
-    bridge::TrafficTickDto latest_tick_{};
-    std::optional<bridge::RankingSnapshotDto> latest_ranking_;
-    std::optional<bridge::CollectorStatusDto> latest_status_;
+    TrafficTick latest_tick_{};
+    std::optional<RankingSnapshot> latest_ranking_;
+    std::optional<CollectorStatus> latest_status_;
 
     double capsule_peak_ceiling_{10.0 * 1024.0 * 1024.0};
     double smoothed_download_{0.0};

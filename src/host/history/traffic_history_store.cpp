@@ -1,6 +1,6 @@
 #include "network_flow_monitor/host/history/traffic_history_store.h"
 
-#include "network_flow_monitor/host/lifecycle/collector_companion.h"
+#include "network_flow_monitor/host/lifecycle/in_process_collector.h"
 #include "network_flow_monitor/host/platform/atomic_file.h"
 #include "network_flow_monitor/process/identity_resolver.h"
 
@@ -15,21 +15,46 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <optional>
+#include <cstdlib>
+#include <memory>
 #include <utility>
 #include <yyjson.h>
 
 namespace nfm::host::history {
 namespace {
 
-constexpr std::uint64_t kMaxHistoryFileBytes = 16ULL * 1024ULL * 1024ULL; // 16 MiB
-
-char ToLowerAscii(char c) noexcept {
-    if (c >= 'A' && c <= 'Z') {
-        return static_cast<char>(c + ('a' - 'A'));
+std::string_view FirstNonEmpty(std::initializer_list<std::string_view> candidates) noexcept {
+    for (const auto candidate : candidates) {
+        if (!candidate.empty()) {
+            return candidate;
+        }
     }
-    return c;
+    return {};
 }
+
+struct CounterReading {
+    std::uint64_t total{};
+    std::uint64_t baseline{};
+};
+
+std::uint64_t CumulativeDelta(CounterReading r) noexcept {
+    return r.total >= r.baseline ? r.total - r.baseline : r.total;
+}
+
+constexpr std::uint64_t kMaxHistoryFileBytes = 16ULL * 1024ULL * 1024ULL;
+
+struct DocDeleter {
+    void operator()(yyjson_doc* d) const noexcept {
+        yyjson_doc_free(d);
+    }
+};
+struct MutDocDeleter {
+    void operator()(yyjson_mut_doc* d) const noexcept {
+        yyjson_mut_doc_free(d);
+    }
+};
+using UniqueDoc = std::unique_ptr<yyjson_doc, DocDeleter>;
+using UniqueMutDoc = std::unique_ptr<yyjson_mut_doc, MutDocDeleter>;
 
 std::string NormalizeLowerPath(std::string_view input) {
     while (!input.empty() &&
@@ -41,139 +66,92 @@ std::string NormalizeLowerPath(std::string_view input) {
     }
     std::string out;
     out.reserve(input.size());
-    for (char c : input) {
+    for (const char c : input) {
         if (c == '/') {
             out.push_back('\\');
+        } else if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c + ('a' - 'A')));
         } else {
-            out.push_back(ToLowerAscii(c));
+            out.push_back(c);
         }
     }
     return out;
 }
 
-bool IsValidDateYmd(std::string_view date) noexcept {
-    if (date.size() != 10U || date[4] != '-' || date[7] != '-') {
+bool IsValidDateYmd(std::string_view d) noexcept {
+    if (d.size() != 10U || d[4] != '-' || d[7] != '-') {
         return false;
     }
-    constexpr std::array<std::size_t, 8> kDigitIndices{0U, 1U, 2U, 3U, 5U, 6U, 8U, 9U};
-    return std::ranges::all_of(
-        kDigitIndices, [date](std::size_t idx) { return date[idx] >= '0' && date[idx] <= '9'; });
+    constexpr std::array<std::size_t, 8> kDigits{0U, 1U, 2U, 3U, 5U, 6U, 8U, 9U};
+    return std::ranges::all_of(kDigits, [d](std::size_t i) { return d[i] >= '0' && d[i] <= '9'; });
 }
 
-class ScopedJsonDoc {
-  public:
-    explicit ScopedJsonDoc(std::string_view json)
-        : doc_(yyjson_read(json.data(), json.size(), 0)) {}
-    ~ScopedJsonDoc() {
-        if (doc_ != nullptr) {
-            yyjson_doc_free(doc_);
-        }
-    }
-    ScopedJsonDoc(const ScopedJsonDoc&) = delete;
-    ScopedJsonDoc& operator=(const ScopedJsonDoc&) = delete;
-    ScopedJsonDoc(ScopedJsonDoc&&) = delete;
-    ScopedJsonDoc& operator=(ScopedJsonDoc&&) = delete;
-
-    [[nodiscard]] yyjson_doc* get() const noexcept {
-        return doc_;
-    }
-
-  private:
-    yyjson_doc* doc_{nullptr};
-};
-
-class ScopedJsonMutDoc {
-  public:
-    ScopedJsonMutDoc() : doc_(yyjson_mut_doc_new(nullptr)) {}
-    ~ScopedJsonMutDoc() {
-        if (doc_ != nullptr) {
-            yyjson_mut_doc_free(doc_);
-        }
-    }
-    ScopedJsonMutDoc(const ScopedJsonMutDoc&) = delete;
-    ScopedJsonMutDoc& operator=(const ScopedJsonMutDoc&) = delete;
-    ScopedJsonMutDoc(ScopedJsonMutDoc&&) = delete;
-    ScopedJsonMutDoc& operator=(ScopedJsonMutDoc&&) = delete;
-
-    [[nodiscard]] yyjson_mut_doc* get() const noexcept {
-        return doc_;
-    }
-
-  private:
-    yyjson_mut_doc* doc_{nullptr};
-};
-
-struct AppEntryMetadata {
-    std::string_view norm_key;
+struct AppMeta {
+    std::string_view key;
     std::string_view exe_path;
     std::string_view exe_name;
-    std::string_view display_name;
+    std::string_view display;
 };
 
-void MergeAppEntryMetadata(bridge::TrafficHistoryAppEntryDto& existing,
-                           const AppEntryMetadata& metadata) {
-    if (existing.app_id.empty()) {
-        existing.app_id = std::string{metadata.norm_key};
+void MergeMeta(TrafficHistoryAppEntry& e, const AppMeta& m) {
+    if (e.app_id.empty()) {
+        e.app_id = std::string{m.key};
     }
-    if (!metadata.exe_path.empty() && existing.executable_path.empty()) {
-        existing.executable_path = std::string{metadata.exe_path};
+    if (!m.exe_path.empty() && e.executable_path.empty()) {
+        e.executable_path = std::string{m.exe_path};
     }
-    if (!metadata.exe_name.empty() && existing.executable_name.empty()) {
-        existing.executable_name = std::string{metadata.exe_name};
+    if (!m.exe_name.empty() && e.executable_name.empty()) {
+        e.executable_name = std::string{m.exe_name};
     }
-    if (!metadata.display_name.empty()) {
-        if (existing.display_name.empty() || (existing.display_name == existing.executable_name &&
-                                              metadata.display_name != metadata.exe_name)) {
-            existing.display_name = std::string{metadata.display_name};
-        }
+    if (!m.display.empty() && (e.display_name.empty() ||
+                               (e.display_name == e.executable_name && m.display != m.exe_name))) {
+        e.display_name = std::string{m.display};
     }
+}
+
+bool CompareAppsDesc(const TrafficHistoryAppEntry& a, const TrafficHistoryAppEntry& b) noexcept {
+    const auto ta = a.download_bytes + a.upload_bytes;
+    const auto tb = b.download_bytes + b.upload_bytes;
+    return ta != tb ? (ta > tb) : (a.app_id < b.app_id);
 }
 
 } // namespace
 
 std::string current_local_date_ymd() {
     SYSTEMTIME st{};
-    GetLocalTime(&st);
-    std::array<char, 16> buffer{};
-    const int written = std::snprintf(
-        buffer.data(), buffer.size(), "%04u-%02u-%02u", static_cast<unsigned>(st.wYear),
-        static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay));
-    if (written <= 0) {
-        return "1970-01-01";
-    }
-    return std::string(buffer.data(), static_cast<std::size_t>(written));
+    ::GetLocalTime(&st);
+    std::array<char, 16> buf{};
+    const int n =
+        std::snprintf(buf.data(), buf.size(), "%04u-%02u-%02u", static_cast<unsigned>(st.wYear),
+                      static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay));
+    return n > 0 ? std::string{buf.data(), static_cast<std::size_t>(n)} : std::string{"1970-01-01"};
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::string normalize_history_app_key(std::string_view app_id, std::string_view executable_path,
                                       std::string_view display_name) {
-    // Group by canonical executable name so the same program installed in several paths or
-    // renamed into a `.bak` backup file during self-updates becomes one history row.
-    const std::string canonical_display = process::CanonicalizeExecutablePathOrName(display_name);
+    const std::string cdisp = process::CanonicalizeExecutablePathOrName(display_name);
     std::string name;
     if (!executable_path.empty()) {
         name = lifecycle::extract_executable_filename(process::CanonicalizeExecutableWithHint(
-            {.path_or_name = executable_path, .executable_hint = canonical_display}));
+            {.path_or_name = executable_path, .executable_hint = cdisp}));
     }
-    if (name.empty() && !canonical_display.empty()) {
-        name = lifecycle::extract_executable_filename(canonical_display);
+    if (name.empty() && !cdisp.empty()) {
+        name = lifecycle::extract_executable_filename(cdisp);
     }
     if (name.empty() && !app_id.empty()) {
         std::string_view id = app_id;
-        for (const std::string_view prefix :
+        for (const std::string_view pfx :
              {"exe:", "executable:", "package-app:", "package-family:", "system:"}) {
-            if (id.starts_with(prefix)) {
-                id.remove_prefix(prefix.size());
+            if (id.starts_with(pfx)) {
+                id.remove_prefix(pfx.size());
                 break;
             }
         }
         name = lifecycle::extract_executable_filename(process::CanonicalizeExecutableWithHint(
-            {.path_or_name = id, .executable_hint = canonical_display}));
+            {.path_or_name = id, .executable_hint = cdisp}));
     }
-    if (name.empty()) {
-        return {};
-    }
-    return "exe:" + NormalizeLowerPath(name);
+    return name.empty() ? std::string{} : ("exe:" + NormalizeLowerPath(name));
 }
 
 TrafficHistoryStore::TrafficHistoryStore(std::filesystem::path file_path,
@@ -185,19 +163,16 @@ void TrafficHistoryStore::set_file_path(std::filesystem::path file_path) {
     const std::scoped_lock lock(mutex_);
     file_path_ = std::move(file_path);
 }
-
 std::filesystem::path TrafficHistoryStore::file_path() const {
     const std::scoped_lock lock(mutex_);
     return file_path_;
 }
-
 void TrafficHistoryStore::set_date_provider(LocalDateProvider date_provider) {
     const std::scoped_lock lock(mutex_);
     if (date_provider) {
         date_provider_ = std::move(date_provider);
     }
 }
-
 void TrafficHistoryStore::on_session_reset(std::string_view collector_instance_id) {
     const std::scoped_lock lock(mutex_);
     if (active_collector_instance_id_ != collector_instance_id) {
@@ -207,238 +182,183 @@ void TrafficHistoryStore::on_session_reset(std::string_view collector_instance_i
 }
 
 bool TrafficHistoryStore::load() {
-    std::filesystem::path path_copy;
+    std::filesystem::path path;
     {
         const std::scoped_lock lock(mutex_);
-        path_copy = file_path_;
+        path = file_path_;
     }
-    const auto raw_json = platform::ReadFileUtf8(path_copy, kMaxHistoryFileBytes);
-    if (!raw_json.has_value()) {
+    const auto raw = platform::ReadFileUtf8(path, kMaxHistoryFileBytes);
+    if (!raw) {
         return false;
     }
-
-    ScopedJsonDoc doc(*raw_json);
-    if (doc.get() == nullptr) {
-        return false;
-    }
-    yyjson_val* root = yyjson_doc_get_root(doc.get());
-    if (root == nullptr || !yyjson_is_obj(root)) {
-        return false;
-    }
-
-    yyjson_val* days_val = yyjson_obj_get(root, "days");
+    const UniqueDoc doc{yyjson_read(raw->data(), raw->size(), 0)};
+    auto* root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    auto* days_val =
+        (root != nullptr && yyjson_is_obj(root)) ? yyjson_obj_get(root, "days") : nullptr;
     if (days_val == nullptr || !yyjson_is_arr(days_val)) {
         return false;
     }
 
-    std::map<std::string, std::map<std::string, bridge::TrafficHistoryAppEntryDto>> loaded_days;
-    bool migrated_on_load = false;
-    const std::size_t day_count = yyjson_arr_size(days_val);
-    for (std::size_t d_idx = 0U; d_idx < day_count; ++d_idx) {
-        yyjson_val* day_obj = yyjson_arr_get(days_val, d_idx);
-        if (day_obj == nullptr || !yyjson_is_obj(day_obj)) {
+    std::map<std::string, std::map<std::string, TrafficHistoryAppEntry>> loaded;
+    bool migrated = false;
+    std::size_t di = 0U;
+    std::size_t dmax = 0U;
+    yyjson_val* day_obj = nullptr;
+    yyjson_arr_foreach(days_val, di, dmax, day_obj) {
+        if (!yyjson_is_obj(day_obj)) {
             continue;
         }
-        yyjson_val* date_val = yyjson_obj_get(day_obj, "date");
-        if (date_val == nullptr || !yyjson_is_str(date_val)) {
+        auto* dv = yyjson_obj_get(day_obj, "date");
+        auto* av = yyjson_obj_get(day_obj, "applications");
+        if (dv == nullptr || !yyjson_is_str(dv) || av == nullptr || !yyjson_is_arr(av)) {
             continue;
         }
-        const std::string_view date_sv{yyjson_get_str(date_val), yyjson_get_len(date_val)};
+        const std::string_view date_sv{yyjson_get_str(dv), yyjson_get_len(dv)};
         if (!IsValidDateYmd(date_sv)) {
             continue;
         }
-        yyjson_val* apps_val = yyjson_obj_get(day_obj, "applications");
-        if (apps_val == nullptr || !yyjson_is_arr(apps_val)) {
-            continue;
-        }
-
-        auto& app_map = loaded_days[std::string{date_sv}];
-        const std::size_t app_count = yyjson_arr_size(apps_val);
-        for (std::size_t a_idx = 0U; a_idx < app_count; ++a_idx) {
+        auto& app_map = loaded[std::string{date_sv}];
+        std::size_t ai = 0U;
+        std::size_t amax = 0U;
+        yyjson_val* aobj = nullptr;
+        yyjson_arr_foreach(av, ai, amax, aobj) {
             if (app_map.size() >= kMaximumAppsPerDay) {
                 break;
             }
-            yyjson_val* app_obj = yyjson_arr_get(apps_val, a_idx);
-            if (app_obj == nullptr || !yyjson_is_obj(app_obj)) {
+            if (!yyjson_is_obj(aobj)) {
                 continue;
             }
             // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-            auto get_str = [&](const char* key, const char* alt_key = nullptr) -> std::string {
-                yyjson_val* v = yyjson_obj_get(app_obj, key);
-                if ((v == nullptr || !yyjson_is_str(v)) && alt_key != nullptr) {
-                    v = yyjson_obj_get(app_obj, alt_key);
+            auto get_s = [&](const char* k1, const char* k2) -> std::string {
+                auto* v = yyjson_obj_get(aobj, k1);
+                if (v == nullptr || !yyjson_is_str(v)) {
+                    v = yyjson_obj_get(aobj, k2);
                 }
-                if (v != nullptr && yyjson_is_str(v)) {
-                    return std::string{yyjson_get_str(v), yyjson_get_len(v)};
-                }
-                return {};
+                return (v != nullptr && yyjson_is_str(v))
+                           ? std::string{yyjson_get_str(v), yyjson_get_len(v)}
+                           : std::string{};
             };
             // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-            auto get_u64 = [&](const char* key, const char* alt_key = nullptr) -> std::uint64_t {
-                yyjson_val* v = yyjson_obj_get(app_obj, key);
-                if ((v == nullptr || !yyjson_is_uint(v)) && alt_key != nullptr) {
-                    v = yyjson_obj_get(app_obj, alt_key);
+            auto get_u = [&](const char* k1, const char* k2) -> std::uint64_t {
+                auto* v = yyjson_obj_get(aobj, k1);
+                if (v == nullptr || !yyjson_is_uint(v)) {
+                    v = yyjson_obj_get(aobj, k2);
                 }
-                if (v != nullptr && yyjson_is_uint(v)) {
-                    return yyjson_get_uint(v);
-                }
-                return 0U;
+                return (v != nullptr && yyjson_is_uint(v)) ? yyjson_get_uint(v) : 0U;
             };
-
-            const std::string app_id = get_str("app_id", "appId");
-            const std::string raw_exe_path = get_str("executable_path", "executablePath");
-            const std::string raw_exe_name = get_str("executable_name", "executableName");
-            const std::string raw_display_name = get_str("display_name", "displayName");
-            std::string display_name = process::CanonicalizeExecutablePathOrName(raw_display_name);
-            const std::string exe_path = process::CanonicalizeExecutableWithHint(
-                {.path_or_name = raw_exe_path, .executable_hint = display_name});
-            std::string exe_name = process::CanonicalizeExecutableWithHint(
-                {.path_or_name = raw_exe_name, .executable_hint = display_name});
-            const std::uint64_t dl_bytes = get_u64("download_bytes", "downloadBytes");
-            const std::uint64_t ul_bytes = get_u64("upload_bytes", "uploadBytes");
-
-            if (dl_bytes == 0U && ul_bytes == 0U) {
+            const std::uint64_t dl = get_u("download_bytes", "downloadBytes");
+            const std::uint64_t ul = get_u("upload_bytes", "uploadBytes");
+            if (dl == 0U && ul == 0U) {
                 continue;
             }
-            const std::string norm_key = normalize_history_app_key(app_id, exe_path, display_name);
-            if (norm_key.empty()) {
+            const std::string aid = get_s("app_id", "appId");
+            const std::string raw_p = get_s("executable_path", "executablePath");
+            const std::string raw_n = get_s("executable_name", "executableName");
+            const std::string raw_d = get_s("display_name", "displayName");
+            std::string disp = process::CanonicalizeExecutablePathOrName(raw_d);
+            const std::string ep = process::CanonicalizeExecutableWithHint(
+                {.path_or_name = raw_p, .executable_hint = disp});
+            std::string en = process::CanonicalizeExecutableWithHint(
+                {.path_or_name = raw_n, .executable_hint = disp});
+            const std::string key = normalize_history_app_key(aid, ep, disp);
+            if (key.empty()) {
                 continue;
             }
-            if (exe_name.empty()) {
-                std::string_view fallback_source = app_id;
-                if (!exe_path.empty()) {
-                    fallback_source = exe_path;
-                } else if (!display_name.empty()) {
-                    fallback_source = display_name;
-                }
-                exe_name = process::CanonicalizeExecutableWithHint(
-                    {.path_or_name = lifecycle::extract_executable_filename(fallback_source),
-                     .executable_hint = display_name});
+            if (en.empty()) {
+                const std::string_view src = FirstNonEmpty({ep, disp, aid});
+                en = process::CanonicalizeExecutableWithHint(
+                    {.path_or_name = lifecycle::extract_executable_filename(src),
+                     .executable_hint = disp});
             }
-            if (display_name.empty()) {
-                display_name = !exe_name.empty() ? exe_name : norm_key;
+            if (disp.empty()) {
+                disp = !en.empty() ? en : key;
             }
-
-            const bool existed = app_map.contains(norm_key);
-            if (existed || norm_key != app_id || exe_path != raw_exe_path ||
-                exe_name != raw_exe_name || display_name != raw_display_name) {
-                migrated_on_load = true;
+            if (app_map.contains(key) || key != aid || ep != raw_p || en != raw_n ||
+                disp != raw_d) {
+                migrated = true;
             }
-            auto& existing = app_map[norm_key];
-            MergeAppEntryMetadata(existing, {.norm_key = norm_key,
-                                             .exe_path = exe_path,
-                                             .exe_name = exe_name,
-                                             .display_name = display_name});
-            existing.download_bytes += dl_bytes;
-            existing.upload_bytes += ul_bytes;
+            auto& ex = app_map[key];
+            MergeMeta(ex, {.key = key, .exe_path = ep, .exe_name = en, .display = disp});
+            ex.download_bytes += dl;
+            ex.upload_bytes += ul;
         }
         if (app_map.empty()) {
-            loaded_days.erase(std::string{date_sv});
+            loaded.erase(std::string{date_sv});
         }
     }
-
-    while (loaded_days.size() > kMaximumTrafficHistoryDays) {
-        loaded_days.erase(loaded_days.begin());
+    while (loaded.size() > kMaximumTrafficHistoryDays) {
+        loaded.erase(loaded.begin());
     }
-
-    {
-        const std::scoped_lock lock(mutex_);
-        days_ = std::move(loaded_days);
-        dirty_ = migrated_on_load;
-    }
+    const std::scoped_lock lock(mutex_);
+    days_ = std::move(loaded);
+    dirty_ = migrated;
     return true;
 }
 
 bool TrafficHistoryStore::save() {
-    std::filesystem::path target_path;
-    std::string serialized_json;
+    std::filesystem::path target;
+    std::string json;
     {
         const std::scoped_lock lock(mutex_);
-        target_path = file_path_;
-        if (target_path.empty()) {
+        target = file_path_;
+        if (target.empty()) {
             return false;
         }
-
-        ScopedJsonMutDoc doc;
-        yyjson_mut_val* root = yyjson_mut_obj(doc.get());
-        yyjson_mut_doc_set_root(doc.get(), root);
-
-        yyjson_mut_obj_add_uint(doc.get(), root, "schema_version", kTrafficHistorySchemaVersion);
-        yyjson_mut_val* days_arr = yyjson_mut_arr(doc.get());
-        yyjson_mut_obj_add_val(doc.get(), root, "days", days_arr);
-
-        // Write days from newest to oldest
+        const UniqueMutDoc doc{yyjson_mut_doc_new(nullptr)};
+        auto* d = doc.get();
+        auto* root = yyjson_mut_obj(d);
+        yyjson_mut_doc_set_root(d, root);
+        yyjson_mut_obj_add_uint(d, root, "schema_version", kTrafficHistorySchemaVersion);
+        auto* days_arr = yyjson_mut_arr(d);
+        yyjson_mut_obj_add_val(d, root, "days", days_arr);
         for (auto it = days_.rbegin(); it != days_.rend(); ++it) {
-            const auto& [date_str, app_map] = *it;
-            if (app_map.empty()) {
-                continue;
-            }
-            yyjson_mut_val* day_obj = yyjson_mut_obj(doc.get());
-            yyjson_mut_obj_add_str(doc.get(), day_obj, "date", date_str.c_str());
-
-            std::vector<const bridge::TrafficHistoryAppEntryDto*> sorted_apps;
-            sorted_apps.reserve(app_map.size());
+            std::vector<const TrafficHistoryAppEntry*> apps;
             std::uint64_t day_dl = 0U;
             std::uint64_t day_ul = 0U;
-            for (const auto& [_, entry] : app_map) {
-                if (entry.download_bytes == 0U && entry.upload_bytes == 0U) {
-                    continue;
+            for (const auto& [_, e] : it->second) {
+                if (e.download_bytes > 0U || e.upload_bytes > 0U) {
+                    day_dl += e.download_bytes;
+                    day_ul += e.upload_bytes;
+                    apps.push_back(&e);
                 }
-                day_dl += entry.download_bytes;
-                day_ul += entry.upload_bytes;
-                sorted_apps.push_back(&entry);
             }
-            if (sorted_apps.empty()) {
+            if (apps.empty()) {
                 continue;
             }
-            std::ranges::sort(sorted_apps, [](const auto* a, const auto* b) {
-                const auto total_a = a->download_bytes + a->upload_bytes;
-                const auto total_b = b->download_bytes + b->upload_bytes;
-                if (total_a != total_b) {
-                    return total_a > total_b;
-                }
-                return a->app_id < b->app_id;
+            std::ranges::sort(apps, [](const auto* a, const auto* b) noexcept {
+                return CompareAppsDesc(*a, *b);
             });
-
-            yyjson_mut_obj_add_uint(doc.get(), day_obj, "total_download_bytes", day_dl);
-            yyjson_mut_obj_add_uint(doc.get(), day_obj, "total_upload_bytes", day_ul);
-
-            yyjson_mut_val* apps_arr = yyjson_mut_arr(doc.get());
-            yyjson_mut_obj_add_val(doc.get(), day_obj, "applications", apps_arr);
-            for (const auto* entry : sorted_apps) {
-                yyjson_mut_val* app_obj = yyjson_mut_obj(doc.get());
-                yyjson_mut_obj_add_str(doc.get(), app_obj, "app_id", entry->app_id.c_str());
-                yyjson_mut_obj_add_str(doc.get(), app_obj, "executable_path",
-                                       entry->executable_path.c_str());
-                yyjson_mut_obj_add_str(doc.get(), app_obj, "executable_name",
-                                       entry->executable_name.c_str());
-                yyjson_mut_obj_add_str(doc.get(), app_obj, "display_name",
-                                       entry->display_name.c_str());
-                yyjson_mut_obj_add_uint(doc.get(), app_obj, "download_bytes",
-                                        entry->download_bytes);
-                yyjson_mut_obj_add_uint(doc.get(), app_obj, "upload_bytes", entry->upload_bytes);
-                yyjson_mut_arr_append(apps_arr, app_obj);
+            auto* dobj = yyjson_mut_obj(d);
+            yyjson_mut_obj_add_str(d, dobj, "date", it->first.c_str());
+            yyjson_mut_obj_add_uint(d, dobj, "total_download_bytes", day_dl);
+            yyjson_mut_obj_add_uint(d, dobj, "total_upload_bytes", day_ul);
+            auto* aarr = yyjson_mut_arr(d);
+            yyjson_mut_obj_add_val(d, dobj, "applications", aarr);
+            for (const auto* e : apps) {
+                auto* aobj = yyjson_mut_obj(d);
+                yyjson_mut_obj_add_str(d, aobj, "app_id", e->app_id.c_str());
+                yyjson_mut_obj_add_str(d, aobj, "executable_path", e->executable_path.c_str());
+                yyjson_mut_obj_add_str(d, aobj, "executable_name", e->executable_name.c_str());
+                yyjson_mut_obj_add_str(d, aobj, "display_name", e->display_name.c_str());
+                yyjson_mut_obj_add_uint(d, aobj, "download_bytes", e->download_bytes);
+                yyjson_mut_obj_add_uint(d, aobj, "upload_bytes", e->upload_bytes);
+                yyjson_mut_arr_append(aarr, aobj);
             }
-            yyjson_mut_arr_append(days_arr, day_obj);
+            yyjson_mut_arr_append(days_arr, dobj);
         }
-
         std::size_t len = 0U;
-        char* raw = yyjson_mut_write(doc.get(), YYJSON_WRITE_PRETTY_TWO_SPACES, &len);
+        char* raw = yyjson_mut_write(d, YYJSON_WRITE_PRETTY_TWO_SPACES, &len);
         if (raw == nullptr) {
             return false;
         }
-        serialized_json.assign(raw, len);
-        free(raw); // NOLINT(cppcoreguidelines-no-malloc)
+        json.assign(raw, len);
+        std::free(raw); // NOLINT(cppcoreguidelines-no-malloc)
     }
-
-    if (!platform::WriteFileAtomically(target_path, serialized_json)) {
+    if (!platform::WriteFileAtomically(target, json)) {
         return false;
     }
-
-    {
-        const std::scoped_lock lock(mutex_);
-        dirty_ = false;
-    }
+    const std::scoped_lock lock(mutex_);
+    dirty_ = false;
     return true;
 }
 
@@ -452,179 +372,91 @@ bool TrafficHistoryStore::save_if_dirty() {
     return save();
 }
 
-bool TrafficHistoryStore::record_snapshot(const ipc::RankingSnapshotMessage& snapshot,
+bool TrafficHistoryStore::record_snapshot(const RankingSnapshot& snapshot,
                                           const std::vector<std::string>& excluded_programs) {
     const std::scoped_lock lock(mutex_);
     const std::string today = date_provider_ ? date_provider_() : current_local_date_ymd();
     if (!IsValidDateYmd(today)) {
         return false;
     }
-
-    bool recorded_any = false;
+    bool recorded = false;
     for (const auto& app : snapshot.applications) {
         if (app.id.empty() || app.id.starts_with("collector:")) {
             continue;
         }
-
-        // Always update baseline so if an app is later un-excluded or excluded, we only
-        // count deltas from that moment forward and never retroactively dump past bytes.
-        std::uint64_t delta_dl = 0U;
-        std::uint64_t delta_ul = 0U;
-        auto base_it = session_baselines_.find(app.id);
-        if (base_it == session_baselines_.end()) {
-            delta_dl = app.total_download_bytes;
-            delta_ul = app.total_upload_bytes;
-            session_baselines_.emplace(app.id, AppCumulativeBaseline{
-                                                   .total_download_bytes = app.total_download_bytes,
-                                                   .total_upload_bytes = app.total_upload_bytes,
-                                               });
-        } else {
-            if (app.total_download_bytes >= base_it->second.total_download_bytes) {
-                delta_dl = app.total_download_bytes - base_it->second.total_download_bytes;
-            } else {
-                // Counter reset for this app id
-                delta_dl = app.total_download_bytes;
-            }
-            if (app.total_upload_bytes >= base_it->second.total_upload_bytes) {
-                delta_ul = app.total_upload_bytes - base_it->second.total_upload_bytes;
-            } else {
-                delta_ul = app.total_upload_bytes;
-            }
-            base_it->second.total_download_bytes = app.total_download_bytes;
-            base_it->second.total_upload_bytes = app.total_upload_bytes;
-        }
-
-        if (delta_dl == 0U && delta_ul == 0U) {
+        auto [it, inserted] = session_baselines_.try_emplace(
+            app.id, AppCumulativeBaseline{app.total_download_bytes, app.total_upload_bytes});
+        const std::uint64_t ddl =
+            inserted ? app.total_download_bytes
+                     : CumulativeDelta({app.total_download_bytes, it->second.total_download_bytes});
+        const std::uint64_t dul =
+            inserted ? app.total_upload_bytes
+                     : CumulativeDelta({app.total_upload_bytes, it->second.total_upload_bytes});
+        it->second = {app.total_download_bytes, app.total_upload_bytes};
+        if (ddl == 0U && dul == 0U) {
             continue;
         }
-
-        const std::string display_hint =
-            process::CanonicalizeExecutablePathOrName(app.display_name);
-        const std::string canonical_exe_path = process::CanonicalizeExecutableWithHint(
-            {.path_or_name = app.executable_path, .executable_hint = display_hint});
-
-        if (lifecycle::is_application_excluded(app.id, canonical_exe_path, display_hint,
-                                               excluded_programs)) {
+        const std::string dhint = process::CanonicalizeExecutablePathOrName(app.display_name);
+        const std::string cep = process::CanonicalizeExecutableWithHint(
+            {.path_or_name = app.executable_path, .executable_hint = dhint});
+        if (lifecycle::is_application_excluded(app.id, cep, dhint, excluded_programs)) {
             continue;
         }
-
-        const std::string norm_key =
-            normalize_history_app_key(app.id, canonical_exe_path, display_hint);
-        if (norm_key.empty()) {
+        const std::string key = normalize_history_app_key(app.id, cep, dhint);
+        if (key.empty()) {
             continue;
         }
-
         auto& day_apps = days_[today];
-        auto app_it = day_apps.find(norm_key);
-        if (app_it == day_apps.end() && day_apps.size() >= kMaximumAppsPerDay) {
+        if (!day_apps.contains(key) && day_apps.size() >= kMaximumAppsPerDay) {
             continue;
         }
-
-        std::string_view fallback_source = app.id;
-        if (!canonical_exe_path.empty()) {
-            fallback_source = canonical_exe_path;
-        } else if (!display_hint.empty()) {
-            fallback_source = display_hint;
+        const std::string_view fb = FirstNonEmpty({cep, dhint, app.id});
+        std::string en = process::CanonicalizeExecutableWithHint(
+            {.path_or_name = lifecycle::extract_executable_filename(fb), .executable_hint = dhint});
+        if (en.empty()) {
+            en = dhint.empty() ? key : dhint;
         }
-        std::string exe_name = process::CanonicalizeExecutableWithHint(
-            {.path_or_name = lifecycle::extract_executable_filename(fallback_source),
-             .executable_hint = display_hint});
-        if (exe_name.empty()) {
-            exe_name = display_hint.empty() ? norm_key : display_hint;
-        }
-        const std::string display = display_hint.empty() ? exe_name : display_hint;
-
-        auto& entry = day_apps[norm_key];
-        MergeAppEntryMetadata(entry, {.norm_key = norm_key,
-                                      .exe_path = canonical_exe_path,
-                                      .exe_name = exe_name,
-                                      .display_name = display});
-        entry.download_bytes += delta_dl;
-        entry.upload_bytes += delta_ul;
-        recorded_any = true;
+        auto& entry = day_apps[key];
+        MergeMeta(
+            entry,
+            {.key = key, .exe_path = cep, .exe_name = en, .display = dhint.empty() ? en : dhint});
+        entry.download_bytes += ddl;
+        entry.upload_bytes += dul;
+        recorded = true;
     }
-
-    if (recorded_any) {
+    if (recorded) {
         while (days_.size() > kMaximumTrafficHistoryDays) {
             days_.erase(days_.begin());
         }
         dirty_ = true;
     }
-    return recorded_any;
+    return recorded;
 }
 
-bridge::TrafficHistoryDto TrafficHistoryStore::export_dto(
-    const std::vector<std::string>& excluded_programs, bool resolve_icons) const {
-    bridge::TrafficHistoryDto dto{
-        .schema_version = kTrafficHistorySchemaVersion,
-    };
-
+TrafficHistory TrafficHistoryStore::export_dto(
+    const std::vector<std::string>& excluded_programs) const {
+    TrafficHistory dto{.schema_version = kTrafficHistorySchemaVersion};
     const std::scoped_lock lock(mutex_);
     dto.days.reserve(days_.size());
     for (auto it = days_.rbegin(); it != days_.rend(); ++it) {
-        const auto& [date_str, app_map] = *it;
-        bridge::TrafficHistoryDayDto day_dto{
-            .date = date_str,
-        };
-        day_dto.applications.reserve(app_map.size());
-
-        for (const auto& [_, entry] : app_map) {
-            if (entry.download_bytes == 0U && entry.upload_bytes == 0U) {
+        TrafficHistoryDay day{.date = it->first};
+        day.applications.reserve(it->second.size());
+        for (const auto& [_, e] : it->second) {
+            if ((e.download_bytes == 0U && e.upload_bytes == 0U) ||
+                lifecycle::is_application_excluded(e.app_id, e.executable_path, e.display_name,
+                                                   excluded_programs)) {
                 continue;
             }
-            if (lifecycle::is_application_excluded(entry.app_id, entry.executable_path,
-                                                   entry.display_name, excluded_programs)) {
-                continue;
-            }
-            bridge::TrafficHistoryAppEntryDto item = entry;
-            if (resolve_icons && !item.executable_path.empty() &&
-                (item.icon_key.empty() || !item.icon_key.starts_with("data:"))) {
-                // Cache-only: history export runs on the UI thread and must never block on shell
-                // icon lookups for hundreds of historical executables.
-                std::string resolved_icon =
-                    lifecycle::cached_executable_icon_data_uri(item.executable_path);
-                if (!resolved_icon.empty()) {
-                    item.icon_key = std::move(resolved_icon);
-                }
-            }
-            day_dto.total_download_bytes += item.download_bytes;
-            day_dto.total_upload_bytes += item.upload_bytes;
-            day_dto.applications.push_back(std::move(item));
+            day.total_download_bytes += e.download_bytes;
+            day.total_upload_bytes += e.upload_bytes;
+            day.applications.push_back(e);
         }
-
-        if (day_dto.applications.empty()) {
-            continue;
+        if (!day.applications.empty()) {
+            std::ranges::sort(day.applications, CompareAppsDesc);
+            dto.days.push_back(std::move(day));
         }
-
-        std::ranges::sort(day_dto.applications, [](const auto& a, const auto& b) {
-            const auto total_a = a.download_bytes + a.upload_bytes;
-            const auto total_b = b.download_bytes + b.upload_bytes;
-            if (total_a != total_b) {
-                return total_a > total_b;
-            }
-            return a.app_id < b.app_id;
-        });
-
-        dto.days.push_back(std::move(day_dto));
     }
-
     return dto;
-}
-
-std::vector<std::string> TrafficHistoryStore::collect_executable_paths() const {
-    const std::scoped_lock lock(mutex_);
-    std::vector<std::string> paths;
-    for (const auto& day_entry : days_) {
-        for (const auto& app_entry : day_entry.second) {
-            if (!app_entry.second.executable_path.empty()) {
-                paths.push_back(app_entry.second.executable_path);
-            }
-        }
-    }
-    std::ranges::sort(paths);
-    const auto unique_end = std::ranges::unique(paths).begin();
-    paths.erase(unique_end, paths.end());
-    return paths;
 }
 
 bool TrafficHistoryStore::is_dirty() const noexcept {

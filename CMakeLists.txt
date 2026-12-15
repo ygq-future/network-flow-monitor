@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.28)
 
 project(
     NetworkFlowMonitor
-    VERSION 0.3.10
-    DESCRIPTION "Lightweight Windows 11 per-application network flow monitor"
+    VERSION 0.4.0
+    DESCRIPTION "Lightweight native Windows 11 per-application network flow monitor"
     LANGUAGES C CXX
 )
 
@@ -18,7 +18,6 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ProjectOptions)
 include(StaticAnalysis)
-include(WebView2)
 include(CTest)
 
 set(NFM_YYJSON_VERSION "0.12.0")
@@ -39,13 +38,8 @@ endif()
 include(GNUInstallDirs)
 
 install(
-    TARGETS nfm_collector_executable nfm_host_executable
+    TARGETS nfm_host_executable
     RUNTIME DESTINATION .
-    COMPONENT runtime
-)
-install(
-    DIRECTORY "${PROJECT_SOURCE_DIR}/apps/nfm-ui/dist/"
-    DESTINATION ui
     COMPONENT runtime
 )
 install(
@@ -56,7 +50,7 @@ install(
 
 set(CPACK_PACKAGE_NAME "NetworkFlowMonitor")
 set(CPACK_PACKAGE_VENDOR "Network Flow Monitor")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lightweight Windows 11 per-application network flow monitor")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lightweight native Windows 11 per-application network flow monitor")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME "NetworkFlowMonitor-${PROJECT_VERSION}-win-x64")
 set(CPACK_GENERATOR "ZIP")

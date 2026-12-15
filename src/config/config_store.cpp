@@ -13,278 +13,204 @@
 namespace nfm::config {
 namespace {
 
-constexpr std::uint64_t kMaximumConfigFileBytes = 1024ULL * 1024ULL;
-constexpr std::uint32_t kMaximumTemporaryNameAttempts = 100U;
+constexpr std::uint64_t kMaxConfigBytes = 1024ULL * 1024ULL;
+constexpr std::uint32_t kMaxTmpAttempts = 100U;
 
-class UniqueHandle {
-  public:
+struct UniqueHandle {
+    HANDLE h{INVALID_HANDLE_VALUE};
     UniqueHandle() noexcept = default;
-    explicit UniqueHandle(HANDLE handle) noexcept : handle_{handle} {}
-
+    explicit UniqueHandle(HANDLE handle) noexcept : h(handle) {}
     ~UniqueHandle() {
-        Reset();
+        reset();
     }
-
     UniqueHandle(const UniqueHandle&) = delete;
     UniqueHandle& operator=(const UniqueHandle&) = delete;
-
-    UniqueHandle(UniqueHandle&& other) noexcept : handle_{other.Release()} {}
-
-    UniqueHandle& operator=(UniqueHandle&& other) noexcept {
-        if (this != &other) {
-            Reset(other.Release());
+    UniqueHandle(UniqueHandle&& o) noexcept : h(std::exchange(o.h, INVALID_HANDLE_VALUE)) {}
+    UniqueHandle& operator=(UniqueHandle&& o) noexcept {
+        if (this != &o) {
+            reset(std::exchange(o.h, INVALID_HANDLE_VALUE));
         }
         return *this;
     }
-
     [[nodiscard]] bool valid() const noexcept {
-        return handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE;
+        return h != nullptr && h != INVALID_HANDLE_VALUE;
     }
-
-    [[nodiscard]] HANDLE get() const noexcept {
-        return handle_;
-    }
-
-    void Reset(HANDLE replacement = INVALID_HANDLE_VALUE) noexcept {
+    void reset(HANDLE next = INVALID_HANDLE_VALUE) noexcept {
         if (valid()) {
-            CloseHandle(handle_);
+            CloseHandle(h);
         }
-        handle_ = replacement;
+        h = next;
     }
-
-  private:
-    [[nodiscard]] HANDLE Release() noexcept {
-        auto* const released = handle_;
-        handle_ = INVALID_HANDLE_VALUE;
-        return released;
-    }
-
-    HANDLE handle_{INVALID_HANDLE_VALUE};
 };
 
-class TemporaryPathGuard {
-  public:
-    explicit TemporaryPathGuard(std::filesystem::path path) : path_{std::move(path)} {}
-
-    ~TemporaryPathGuard() {
-        if (active_) {
-            DeleteFileW(path_.c_str());
+struct TempGuard {
+    std::filesystem::path path;
+    bool active{true};
+    explicit TempGuard(std::filesystem::path p) : path(std::move(p)) {}
+    ~TempGuard() {
+        if (active) {
+            DeleteFileW(path.c_str());
         }
     }
-
-    TemporaryPathGuard(const TemporaryPathGuard&) = delete;
-    TemporaryPathGuard& operator=(const TemporaryPathGuard&) = delete;
-    TemporaryPathGuard(TemporaryPathGuard&&) = delete;
-    TemporaryPathGuard& operator=(TemporaryPathGuard&&) = delete;
-
-    void Release() noexcept {
-        active_ = false;
-    }
-
-  private:
-    std::filesystem::path path_;
-    bool active_{true};
+    TempGuard(const TempGuard&) = delete;
+    TempGuard& operator=(const TempGuard&) = delete;
+    TempGuard(TempGuard&&) = delete;
+    TempGuard& operator=(TempGuard&&) = delete;
 };
 
-ConfigError StoreError(ConfigErrorCode code, std::string detail, std::uint32_t system_error) {
-    return ConfigError{
-        .code = code, .field_path = {}, .detail = std::move(detail), .system_error = system_error};
+ConfigError mk_err(ConfigErrorCode c, std::string d, std::uint32_t sys) {
+    return {c, {}, std::move(d), sys};
+}
+ConfigLoadResult io_fail(ConfigErrorCode c, std::string d, std::uint32_t sys) {
+    return {DefaultAppConfig(), ConfigLoadStatus::IoError, mk_err(c, std::move(d), sys)};
+}
+ConfigSaveResult save_fail(ConfigErrorCode c, std::string d, std::uint32_t sys) {
+    return {false, mk_err(c, std::move(d), sys)};
 }
 
-ConfigLoadResult IoFailure(ConfigErrorCode code, std::string detail, std::uint32_t system_error) {
-    return ConfigLoadResult{.config = DefaultAppConfig(),
-                            .status = ConfigLoadStatus::IoError,
-                            .error = StoreError(code, std::move(detail), system_error)};
-}
-
-ConfigSaveResult SaveFailure(ConfigErrorCode code, std::string detail, std::uint32_t system_error) {
-    return ConfigSaveResult{.saved = false,
-                            .error = StoreError(code, std::move(detail), system_error)};
-}
-
-std::filesystem::path TemporarySiblingPath(const std::filesystem::path& target,
-                                           std::uint32_t attempt) {
-    auto name = target.filename().native();
-    name += L".tmp.";
-    name += std::to_wstring(GetCurrentProcessId());
-    name += L'.';
-    name += std::to_wstring(GetCurrentThreadId());
-    name += L'.';
-    name += std::to_wstring(GetTickCount64());
-    name += L'.';
-    name += std::to_wstring(attempt);
-    return target.parent_path() / name;
-}
-
-struct TemporaryFile {
+struct TempFile {
     std::filesystem::path path;
     UniqueHandle handle;
-    std::uint32_t error{};
+    std::uint32_t err{};
 };
 
-TemporaryFile CreateTemporarySibling(const std::filesystem::path& target) {
-    for (std::uint32_t attempt = 0; attempt < kMaximumTemporaryNameAttempts; ++attempt) {
-        auto path = TemporarySiblingPath(target, attempt);
-        UniqueHandle handle{CreateFileW(path.c_str(), GENERIC_WRITE, 0U, nullptr, CREATE_NEW,
-                                        FILE_ATTRIBUTE_NORMAL, nullptr)};
-        if (handle.valid()) {
-            return TemporaryFile{
-                .path = std::move(path), .handle = std::move(handle), .error = ERROR_SUCCESS};
+TempFile create_tmp_sibling(const std::filesystem::path& target) {
+    const auto base =
+        target.filename().native() + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L'.' +
+        std::to_wstring(GetCurrentThreadId()) + L'.' + std::to_wstring(GetTickCount64()) + L'.';
+    for (std::uint32_t i = 0; i < kMaxTmpAttempts; ++i) {
+        auto p = target.parent_path() / (base + std::to_wstring(i));
+        UniqueHandle h{CreateFileW(p.c_str(), GENERIC_WRITE, 0U, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr)};
+        if (h.valid()) {
+            return {std::move(p), std::move(h), ERROR_SUCCESS};
         }
-        const auto error = GetLastError();
-        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
-            return TemporaryFile{.path = std::move(path), .handle = {}, .error = error};
+        if (const auto e = GetLastError(); e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS) {
+            return {std::move(p), {}, e};
         }
     }
-    return TemporaryFile{.path = {}, .handle = {}, .error = ERROR_FILE_EXISTS};
+    return {{}, {}, ERROR_FILE_EXISTS};
 }
 
-std::optional<std::uint32_t> WriteAndFlush(HANDLE file, std::string_view contents) {
-    std::size_t offset{};
-    while (offset < contents.size()) {
-        const auto remaining = contents.size() - offset;
-        const auto requested = static_cast<DWORD>(remaining);
-        DWORD written{};
-        if (WriteFile(file, contents.data() + offset, requested, &written, nullptr) == FALSE) {
-            return GetLastError();
-        }
-        if (written == 0U) {
-            return ERROR_WRITE_FAULT;
-        }
-        offset += written;
-    }
-    if (FlushFileBuffers(file) == FALSE) {
-        return GetLastError();
-    }
-    return std::nullopt;
-}
-
-std::optional<std::uint32_t> ReplaceTarget(const std::filesystem::path& target,
-                                           const std::filesystem::path& temporary) {
-    const auto attributes = GetFileAttributesW(target.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES) {
-        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
-            return ERROR_DIRECTORY;
-        }
-        if (ReplaceFileW(target.c_str(), temporary.c_str(), nullptr, 0U, nullptr, nullptr) ==
+std::optional<std::uint32_t> write_and_flush(HANDLE f, std::string_view data) {
+    std::size_t off = 0U;
+    while (off < data.size()) {
+        DWORD w = 0U;
+        if (WriteFile(f, data.data() + off, static_cast<DWORD>(data.size() - off), &w, nullptr) ==
             FALSE) {
             return GetLastError();
         }
+        if (w == 0U) {
+            return ERROR_WRITE_FAULT;
+        }
+        off += w;
+    }
+    return FlushFileBuffers(f) == FALSE ? std::optional{GetLastError()} : std::nullopt;
+}
+
+std::optional<std::uint32_t> replace_target(const std::filesystem::path& dst,
+                                            const std::filesystem::path& tmp) {
+    const auto attr = GetFileAttributesW(dst.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            return ERROR_DIRECTORY;
+        }
+        return ReplaceFileW(dst.c_str(), tmp.c_str(), nullptr, 0U, nullptr, nullptr) == FALSE
+                   ? std::optional{GetLastError()}
+                   : std::nullopt;
+    }
+    const auto ae = GetLastError();
+    if (ae != ERROR_FILE_NOT_FOUND && ae != ERROR_PATH_NOT_FOUND) {
+        return ae;
+    }
+    if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE) {
         return std::nullopt;
     }
-
-    const auto attribute_error = GetLastError();
-    if (attribute_error != ERROR_FILE_NOT_FOUND && attribute_error != ERROR_PATH_NOT_FOUND) {
-        return attribute_error;
+    const auto me = GetLastError();
+    if (me != ERROR_FILE_EXISTS && me != ERROR_ALREADY_EXISTS) {
+        return me;
     }
-    if (MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE) {
-        return std::nullopt;
-    }
-
-    const auto move_error = GetLastError();
-    if (move_error != ERROR_FILE_EXISTS && move_error != ERROR_ALREADY_EXISTS) {
-        return move_error;
-    }
-    if (ReplaceFileW(target.c_str(), temporary.c_str(), nullptr, 0U, nullptr, nullptr) == FALSE) {
-        return GetLastError();
-    }
-    return std::nullopt;
+    return ReplaceFileW(dst.c_str(), tmp.c_str(), nullptr, 0U, nullptr, nullptr) == FALSE
+               ? std::optional{GetLastError()}
+               : std::nullopt;
 }
 
 } // namespace
 
 ConfigLoadResult LoadConfigFile(const std::filesystem::path& path, ConfigDocumentKind kind) {
-    UniqueHandle file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                  nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
-    if (!file.valid()) {
-        const auto error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            return ConfigLoadResult{.config = DefaultAppConfig(),
-                                    .status = ConfigLoadStatus::Missing,
-                                    .error = std::nullopt};
+    UniqueHandle f{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+    if (!f.valid()) {
+        const auto e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
+            return {DefaultAppConfig(), ConfigLoadStatus::Missing, std::nullopt};
         }
-        return IoFailure(ConfigErrorCode::OpenFailed, "cannot open configuration file", error);
+        return io_fail(ConfigErrorCode::OpenFailed, "cannot open configuration file", e);
     }
-
-    FILE_STANDARD_INFO information{};
-    if (GetFileInformationByHandleEx(file.get(), FileStandardInfo, &information,
-                                     sizeof(information)) == FALSE) {
-        return IoFailure(ConfigErrorCode::ReadFailed, "cannot inspect configuration file",
-                         GetLastError());
+    FILE_STANDARD_INFO info{};
+    if (GetFileInformationByHandleEx(f.h, FileStandardInfo, &info, sizeof(info)) == FALSE) {
+        return io_fail(ConfigErrorCode::ReadFailed, "cannot inspect configuration file",
+                       GetLastError());
     }
-    if (information.Directory != FALSE) {
-        return IoFailure(ConfigErrorCode::ReadFailed, "configuration path is a directory",
-                         ERROR_DIRECTORY);
+    if (info.Directory != FALSE) {
+        return io_fail(ConfigErrorCode::ReadFailed, "configuration path is a directory",
+                       ERROR_DIRECTORY);
     }
-    const auto file_size = static_cast<std::uint64_t>(information.EndOfFile.QuadPart);
-    if (file_size > kMaximumConfigFileBytes) {
-        return ConfigLoadResult{.config = DefaultAppConfig(),
-                                .status = ConfigLoadStatus::Damaged,
-                                .error = StoreError(ConfigErrorCode::FileTooLarge,
-                                                    "configuration file exceeds the 1 MiB limit",
-                                                    ERROR_FILE_TOO_LARGE)};
+    const auto sz = static_cast<std::uint64_t>(info.EndOfFile.QuadPart);
+    if (sz > kMaxConfigBytes) {
+        return {DefaultAppConfig(), ConfigLoadStatus::Damaged,
+                mk_err(ConfigErrorCode::FileTooLarge, "configuration file exceeds 1 MiB limit",
+                       ERROR_FILE_TOO_LARGE)};
     }
-
-    std::string contents(static_cast<std::size_t>(file_size), '\0');
-    std::size_t offset{};
-    while (offset < contents.size()) {
-        const auto remaining = contents.size() - offset;
-        const auto requested = static_cast<DWORD>(remaining);
-        DWORD read{};
-        if (ReadFile(file.get(), contents.data() + offset, requested, &read, nullptr) == FALSE) {
-            return IoFailure(ConfigErrorCode::ReadFailed, "cannot read configuration file",
-                             GetLastError());
+    std::string body(static_cast<std::size_t>(sz), '\0');
+    std::size_t off = 0U;
+    while (off < body.size()) {
+        DWORD n = 0U;
+        if (ReadFile(f.h, body.data() + off, static_cast<DWORD>(body.size() - off), &n, nullptr) ==
+            FALSE) {
+            return io_fail(ConfigErrorCode::ReadFailed, "cannot read configuration file",
+                           GetLastError());
         }
-        if (read == 0U) {
-            return IoFailure(ConfigErrorCode::ReadFailed, "configuration file ended early",
-                             ERROR_HANDLE_EOF);
+        if (n == 0U) {
+            return io_fail(ConfigErrorCode::ReadFailed, "configuration file ended early",
+                           ERROR_HANDLE_EOF);
         }
-        offset += read;
+        off += n;
     }
-    file.Reset();
-    auto parsed = ParseConfigJson(contents, kind);
+    f.reset();
+    auto parsed = ParseConfigJson(body, kind);
     if (parsed.status != ConfigLoadStatus::ReplaceableDevelopmentVersion) {
         return parsed;
     }
-    auto replacement = DefaultAppConfig();
-    const auto saved = SaveConfigFile(path, replacement, kind);
-    if (!saved.saved) {
-        return ConfigLoadResult{
-            .config = replacement, .status = ConfigLoadStatus::IoError, .error = saved.error};
-    }
-    return ConfigLoadResult{
-        .config = replacement, .status = ConfigLoadStatus::Loaded, .error = std::nullopt};
+    const auto def = DefaultAppConfig();
+    const auto saved = SaveConfigFile(path, def, kind);
+    return {def, saved.saved ? ConfigLoadStatus::Loaded : ConfigLoadStatus::IoError, saved.error};
 }
 
 ConfigSaveResult SaveConfigFile(const std::filesystem::path& path, const AppConfig& config,
                                 ConfigDocumentKind kind) {
-    auto serialized = SerializeConfigJson(config, kind);
-    if (!serialized.ok()) {
-        return ConfigSaveResult{.saved = false, .error = std::move(serialized.error)};
+    auto ser = SerializeConfigJson(config, kind);
+    if (!ser.ok()) {
+        return {false, std::move(ser.error)};
     }
     if (const auto parent = path.parent_path(); !parent.empty()) {
-        std::error_code dir_ec;
-        std::filesystem::create_directories(parent, dir_ec);
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
     }
-
-    auto temporary = CreateTemporarySibling(path);
-    if (!temporary.handle.valid()) {
-        return SaveFailure(ConfigErrorCode::WriteFailed, "cannot create temporary config file",
-                           temporary.error);
+    auto tmp = create_tmp_sibling(path);
+    if (!tmp.handle.valid()) {
+        return save_fail(ConfigErrorCode::WriteFailed, "cannot create temp config", tmp.err);
     }
-    TemporaryPathGuard cleanup{temporary.path};
-    if (const auto error = WriteAndFlush(temporary.handle.get(), serialized.json)) {
-        return SaveFailure(ConfigErrorCode::WriteFailed, "cannot write temporary config file",
-                           *error);
+    TempGuard guard(tmp.path);
+    if (const auto e = write_and_flush(tmp.handle.h, ser.json)) {
+        return save_fail(ConfigErrorCode::WriteFailed, "cannot write temp config", *e);
     }
-    temporary.handle.Reset();
-
-    if (const auto error = ReplaceTarget(path, temporary.path)) {
-        return SaveFailure(ConfigErrorCode::ReplaceFailed,
-                           "cannot atomically replace configuration file", *error);
+    tmp.handle.reset();
+    if (const auto e = replace_target(path, tmp.path)) {
+        return save_fail(ConfigErrorCode::ReplaceFailed, "cannot replace config file", *e);
     }
-    cleanup.Release();
-    return ConfigSaveResult{.saved = true, .error = std::nullopt};
+    guard.active = false;
+    return {true, std::nullopt};
 }
 
 } // namespace nfm::config

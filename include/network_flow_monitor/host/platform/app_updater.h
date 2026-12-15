@@ -1,7 +1,7 @@
 #ifndef NETWORK_FLOW_MONITOR_HOST_PLATFORM_APP_UPDATER_H
 #define NETWORK_FLOW_MONITOR_HOST_PLATFORM_APP_UPDATER_H
 
-#include "network_flow_monitor/host/bridge/bridge_types.h"
+#include "network_flow_monitor/host/host_types.h"
 
 #include <atomic>
 #include <cstdint>
@@ -55,7 +55,7 @@ struct AppUpdaterOptions {
 
 class AppUpdater {
   public:
-    using StatusCallback = std::function<void(const bridge::UpdateStatusDto&)>;
+    using StatusCallback = std::function<void(const UpdateStatus&)>;
     using DiagnosticCallback = std::function<void(bool is_error, std::string_view message)>;
     using ShutdownRequestCallback = std::function<void()>;
 
@@ -71,7 +71,7 @@ class AppUpdater {
     void set_diagnostic_callback(DiagnosticCallback callback);
     void set_shutdown_request_callback(ShutdownRequestCallback callback);
 
-    [[nodiscard]] bridge::UpdateStatusDto status() const;
+    [[nodiscard]] UpdateStatus status() const;
 
     void check_for_updates_async();
     void download_and_apply_async();
@@ -98,14 +98,14 @@ class AppUpdater {
         const HttpProxyConfigSources& sources);
 
   private:
-    void update_state(const bridge::UpdateStatusDto& next_status);
+    void update_state(const UpdateStatus& next_status);
     void log_diagnostic(bool is_error, std::string_view message) const noexcept;
     void run_check_worker();
     void run_download_and_apply_worker(const ReleaseAssetInfo& release_info);
 
     AppUpdaterOptions options_;
     mutable std::mutex mutex_;
-    bridge::UpdateStatusDto status_;
+    UpdateStatus status_;
     std::optional<ReleaseAssetInfo> latest_release_;
     StatusCallback status_callback_;
     DiagnosticCallback diagnostic_callback_;

@@ -25,10 +25,6 @@
 
 namespace nfm::host::platform {
 
-inline constexpr UINT kWebSurfacePointerMoveMessage = WM_APP + 0x31;
-inline constexpr UINT kWebSurfacePointerUpMessage = WM_APP + 0x33;
-inline constexpr UINT kWebSurfacePointerLeaveMessage = WM_APP + 0x34;
-
 // Windows quantizes WM_TIMER to the system tick and coalesces pending timer messages, so frame
 // deltas are measured with QueryPerformanceCounter and bounded to keep a stalled message pump from
 // completing every interaction timer in a single step.
@@ -115,6 +111,14 @@ class IWindowEventListener {
     virtual void on_surface_clock_tick(std::chrono::milliseconds /*elapsed*/) {}
     virtual void on_surface_right_click(surface::ScreenPoint /*point*/) {}
     virtual void on_surface_outside_click() {}
+    virtual void on_mouse_wheel(surface::ScreenPoint /*point*/, int /*wheel_delta*/) {}
+    virtual void on_char(wchar_t /*ch*/) {}
+    virtual bool on_key_down(std::uint32_t /*vk*/) {
+        return false;
+    }
+    virtual HCURSOR on_set_cursor() {
+        return nullptr;
+    }
 };
 
 class Win32Window {
@@ -135,6 +139,7 @@ class Win32Window {
     void set_bounds(int x, int y, int width, int height);
     void set_logical_hit_bounds(int x, int y, int width, int height) noexcept;
     void clear_logical_hit_bounds() noexcept;
+    void set_surface_clock_interval_ms(UINT interval_ms) noexcept;
     void set_topmost(bool topmost, bool force_z_order = false);
     void set_click_through(bool click_through);
     void set_taskbar_visibility(bool app_window);
@@ -160,12 +165,9 @@ class Win32Window {
     [[nodiscard]] bool has_tray_icon() const noexcept {
         return tray_icon_active_;
     }
-    // Actual (not cached) presentation state; used to detect external window changes.
     [[nodiscard]] bool is_presented() const noexcept;
     [[nodiscard]] bool is_topmost() const noexcept;
     [[nodiscard]] bool get_bounds(RECT* bounds) const noexcept;
-    // Unclamped gap between the last two surface clock ticks (bounded by kMaximumObservedTickGap)
-    // so UI-thread stalls remain observable after the 250 ms frame cap.
     [[nodiscard]] std::chrono::milliseconds last_tick_gap() const noexcept;
 
     static int run_message_loop();
@@ -182,6 +184,7 @@ class Win32Window {
     std::int64_t tick_counter_frequency_{0};
     std::int64_t last_tick_counter_{0};
     std::chrono::milliseconds last_tick_gap_{0};
+    UINT current_clock_interval_ms_{0U};
     bool class_registered_{false};
     bool tray_icon_active_{false};
     bool tray_icon_requested_{false};

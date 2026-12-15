@@ -176,11 +176,23 @@ class TaskbarSpeedWindow {
     HWND tooltip_hwnd_{nullptr};
     HWND attached_parent_hwnd_{nullptr};
     HWND target_taskbar_override_hwnd_{nullptr};
-    UINT taskbar_created_msg_{0};
-
+    std::uint64_t suppress_left_click_until_{0};
+    std::uint64_t suppress_right_click_until_{0};
+    std::uint64_t download_bytes_per_sec_{0};
+    std::uint64_t upload_bytes_per_sec_{0};
+    std::uint64_t last_color_sample_tick_ms_{0U};
+    HFONT tooltip_font_{nullptr};
+    config::DisplayConfig display_config_{};
+    std::vector<TaskbarColumnPair> last_rendered_columns_;
+    std::vector<TaskbarTooltipRow> last_tooltip_rows_;
     ClickCallback on_left_click_;
     ContextMenuCallback on_right_click_;
-
+    SystemTelemetrySnapshot telemetry_{};
+    UINT taskbar_created_msg_{0};
+    std::uint32_t current_dpi_{96U};
+    COLORREF taskbar_back_color_{RGB(1, 1, 1)};
+    std::uint32_t tooltip_font_dpi_{0U};
+    RECT current_relative_bounds_{};
     bool enabled_{false};
     bool created_{false};
     bool visible_{false};
@@ -190,21 +202,9 @@ class TaskbarSpeedWindow {
     bool context_menu_open_{false};
     bool left_button_down_{false};
     bool right_button_down_{false};
-    std::uint64_t suppress_left_click_until_{0};
-    std::uint64_t suppress_right_click_until_{0};
-    config::DisplayConfig display_config_{};
     config::ThemeMode theme_mode_{config::ThemeMode::System};
     config::LanguageMode language_mode_{config::LanguageMode::System};
-    std::uint64_t download_bytes_per_sec_{0};
-    std::uint64_t upload_bytes_per_sec_{0};
-    SystemTelemetrySnapshot telemetry_{};
     bool collector_connected_{true};
-
-    RECT current_relative_bounds_{};
-    std::uint32_t current_dpi_{96U};
-    COLORREF taskbar_back_color_{RGB(1, 1, 1)};
-    std::vector<TaskbarColumnPair> last_rendered_columns_;
-    std::vector<TaskbarTooltipRow> last_tooltip_rows_;
     bool last_rendered_dark_text_{false};
 };
 

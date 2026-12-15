@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include "support/test_context.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -25,165 +26,90 @@
 namespace {
 
 using namespace std::chrono_literals;
+using nfm::test::TestContext;
 
 constexpr std::size_t kPayloadSize = 4'096U;
-constexpr auto kObservationTimeout = 8s;
+constexpr auto kTimeout = 8s;
 
-class TestContext {
-  public:
-    void Check(bool condition, std::string_view name) {
-        if (!condition) {
-            std::cerr << "Case failed: " << name << '\n';
-            ++failures_;
-        }
+struct WinsockRuntime {
+    static int init_wsa() noexcept {
+        WSADATA d{};
+        return WSAStartup(MAKEWORD(2, 2), &d);
     }
 
-    [[nodiscard]] int failures() const noexcept {
-        return failures_;
-    }
-
-  private:
-    int failures_{};
-};
-
-class WinsockRuntime {
-  public:
-    WinsockRuntime() noexcept : error_{Start()}, started_{error_ == 0} {}
-
+    int err{0};
+    bool ok{false};
+    WinsockRuntime() noexcept : err(init_wsa()), ok(err == 0) {}
     ~WinsockRuntime() {
-        if (started_) {
+        if (ok) {
             static_cast<void>(WSACleanup());
         }
     }
-
     WinsockRuntime(const WinsockRuntime&) = delete;
     WinsockRuntime& operator=(const WinsockRuntime&) = delete;
     WinsockRuntime(WinsockRuntime&&) = delete;
     WinsockRuntime& operator=(WinsockRuntime&&) = delete;
-
-    [[nodiscard]] bool ok() const noexcept {
-        return started_;
-    }
-
-    [[nodiscard]] int error() const noexcept {
-        return error_;
-    }
-
-  private:
-    static int Start() noexcept {
-        WSADATA data{};
-        return WSAStartup(MAKEWORD(2, 2), &data);
-    }
-
-    int error_{};
-    bool started_{};
 };
 
-class SocketHandle {
-  public:
-    explicit SocketHandle(SOCKET socket = INVALID_SOCKET) noexcept : socket_{socket} {}
-
+struct SocketHandle {
+    SOCKET s{INVALID_SOCKET};
+    explicit SocketHandle(SOCKET sock = INVALID_SOCKET) noexcept : s(sock) {}
     ~SocketHandle() {
-        Reset();
+        if (valid()) {
+            static_cast<void>(closesocket(s));
+        }
     }
-
     SocketHandle(const SocketHandle&) = delete;
     SocketHandle& operator=(const SocketHandle&) = delete;
-
-    SocketHandle(SocketHandle&& other) noexcept : socket_{other.Release()} {}
-
-    SocketHandle& operator=(SocketHandle&& other) noexcept {
-        if (this != &other) {
-            Reset(other.Release());
-        }
-        return *this;
-    }
-
-    [[nodiscard]] SOCKET get() const noexcept {
-        return socket_;
-    }
-
+    SocketHandle(SocketHandle&&) = delete;
+    SocketHandle& operator=(SocketHandle&&) = delete;
     [[nodiscard]] bool valid() const noexcept {
-        return socket_ != std::numeric_limits<SOCKET>::max();
+        constexpr SOCKET kInvalid = ~SOCKET{0U};
+        return s != kInvalid;
     }
-
-  private:
-    [[nodiscard]] SOCKET Release() noexcept {
-        const SOCKET released = socket_;
-        socket_ = INVALID_SOCKET;
-        return released;
-    }
-
-    void Reset(SOCKET replacement = INVALID_SOCKET) noexcept {
-        if (valid()) {
-            static_cast<void>(closesocket(socket_));
-        }
-        socket_ = replacement;
-    }
-
-    SOCKET socket_{INVALID_SOCKET};
 };
 
-class Win32Handle {
-  public:
-    explicit Win32Handle(HANDLE handle = nullptr) noexcept : handle_{handle} {}
-
+struct Win32Handle {
+    HANDLE h{nullptr};
+    explicit Win32Handle(HANDLE handle = nullptr) noexcept : h(handle) {}
     ~Win32Handle() {
-        if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) {
-            static_cast<void>(CloseHandle(handle_));
+        if (h != nullptr && h != INVALID_HANDLE_VALUE) {
+            static_cast<void>(CloseHandle(h));
         }
     }
-
     Win32Handle(const Win32Handle&) = delete;
     Win32Handle& operator=(const Win32Handle&) = delete;
     Win32Handle(Win32Handle&&) = delete;
     Win32Handle& operator=(Win32Handle&&) = delete;
-
-    [[nodiscard]] HANDLE get() const noexcept {
-        return handle_;
-    }
-
-  private:
-    HANDLE handle_{};
 };
 
-class SaferLevelHandle {
-  public:
-    explicit SaferLevelHandle(SAFER_LEVEL_HANDLE handle = nullptr) noexcept : handle_{handle} {}
-
-    ~SaferLevelHandle() {
-        if (handle_ != nullptr) {
-            static_cast<void>(SaferCloseLevel(handle_));
+struct SaferHandle {
+    SAFER_LEVEL_HANDLE h{nullptr};
+    explicit SaferHandle(SAFER_LEVEL_HANDLE handle = nullptr) noexcept : h(handle) {}
+    ~SaferHandle() {
+        if (h != nullptr) {
+            static_cast<void>(SaferCloseLevel(h));
         }
     }
-
-    SaferLevelHandle(const SaferLevelHandle&) = delete;
-    SaferLevelHandle& operator=(const SaferLevelHandle&) = delete;
-    SaferLevelHandle(SaferLevelHandle&&) = delete;
-    SaferLevelHandle& operator=(SaferLevelHandle&&) = delete;
-
-    [[nodiscard]] SAFER_LEVEL_HANDLE get() const noexcept {
-        return handle_;
-    }
-
-  private:
-    SAFER_LEVEL_HANDLE handle_{};
+    SaferHandle(const SaferHandle&) = delete;
+    SaferHandle& operator=(const SaferHandle&) = delete;
+    SaferHandle(SaferHandle&&) = delete;
+    SaferHandle& operator=(SaferHandle&&) = delete;
 };
 
 struct TrafficResult {
-    bool success{};
-    int socket_error{};
-    std::uint64_t bytes_each_direction{};
+    bool ok{};
+    int err{};
+    std::uint64_t bytes_each_dir{};
 };
 
 struct ExpectedTraffic {
-    std::uint64_t tcp_bytes_each_direction{};
-    std::uint64_t udp_bytes_each_direction{};
-    std::uint64_t ipv4_bytes_each_direction{};
-    std::uint64_t ipv6_bytes_each_direction{};
-
-    [[nodiscard]] std::uint64_t total_each_direction() const noexcept {
-        return tcp_bytes_each_direction + udp_bytes_each_direction;
+    std::uint64_t tcp{};
+    std::uint64_t udp{};
+    std::uint64_t ipv4{};
+    std::uint64_t ipv6{};
+    [[nodiscard]] std::uint64_t total() const noexcept {
+        return tcp + udp;
     }
 };
 
@@ -192,591 +118,367 @@ enum class IpFamily : std::uint8_t {
     V6 = AF_INET6,
 };
 
-void ConfigureTimeouts(SOCKET socket) noexcept {
-    constexpr DWORD timeout_ms = 5'000U;
-    static_cast<void>(setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO,
-                                 reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms)));
-    static_cast<void>(setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO,
-                                 reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms)));
+void SetTimeouts(SOCKET s) noexcept {
+    constexpr DWORD kMs = 5'000U;
+    static_cast<void>(
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&kMs), sizeof(kMs)));
+    static_cast<void>(
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&kMs), sizeof(kMs)));
 }
 
-bool BindLoopback(SOCKET socket, IpFamily family) noexcept {
-    if (family == IpFamily::V4) {
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        return bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+bool BindLoopback(SOCKET s, IpFamily f) noexcept {
+    if (f == IpFamily::V4) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        return bind(s, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0;
     }
-    sockaddr_in6 address{};
-    address.sin6_family = AF_INET6;
-    address.sin6_addr = in6addr_loopback;
-    return bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    sockaddr_in6 a{};
+    a.sin6_family = AF_INET6;
+    a.sin6_addr = in6addr_loopback;
+    return bind(s, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0;
 }
 
-bool SendAll(SOCKET socket, std::span<const char> payload) noexcept {
-    std::size_t sent_total = 0U;
-    while (sent_total < payload.size()) {
-        const auto remaining = payload.size() - sent_total;
-        const int request = static_cast<int>(
-            std::min(remaining, static_cast<std::size_t>(std::numeric_limits<int>::max())));
-        const int sent = send(socket, payload.data() + sent_total, request, 0);
-        if (sent == SOCKET_ERROR || sent == 0) {
+bool TransferAll(SOCKET s, std::span<char> buf, bool is_send) noexcept {
+    std::size_t done = 0U;
+    while (done < buf.size()) {
+        const int req = static_cast<int>(
+            std::min(buf.size() - done, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+        const int n =
+            is_send ? send(s, buf.data() + done, req, 0) : recv(s, buf.data() + done, req, 0);
+        if (n <= 0) {
             return false;
         }
-        sent_total += static_cast<std::size_t>(sent);
+        done += static_cast<std::size_t>(n);
     }
     return true;
 }
 
-bool ReceiveAll(SOCKET socket, std::span<char> payload) noexcept {
-    std::size_t received_total = 0U;
-    while (received_total < payload.size()) {
-        const auto remaining = payload.size() - received_total;
-        const int request = static_cast<int>(
-            std::min(remaining, static_cast<std::size_t>(std::numeric_limits<int>::max())));
-        const int received = recv(socket, payload.data() + received_total, request, 0);
-        if (received == SOCKET_ERROR || received == 0) {
-            return false;
-        }
-        received_total += static_cast<std::size_t>(received);
+TrafficResult RunTcpLoopback(IpFamily fam, std::size_t reps) noexcept {
+    const int af = static_cast<int>(fam);
+    const SocketHandle ls{socket(af, SOCK_STREAM, IPPROTO_TCP)};
+    sockaddr_storage ep{};
+    int ep_len = sizeof(ep);
+    if (!ls.valid()) {
+        return {.err = WSAGetLastError()};
     }
-    return true;
-}
-
-TrafficResult RunTcpLoopback(IpFamily ip_family, std::size_t repetitions) noexcept {
-    const int family = static_cast<int>(ip_family);
-    const SocketHandle listener{socket(family, SOCK_STREAM, IPPROTO_TCP)};
-    if (!listener.valid()) {
-        return {.socket_error = WSAGetLastError()};
+    SetTimeouts(ls.s);
+    if (!BindLoopback(ls.s, fam) || listen(ls.s, 1) != 0 ||
+        getsockname(ls.s, reinterpret_cast<sockaddr*>(&ep), &ep_len) != 0) {
+        return {.err = WSAGetLastError()};
     }
-    ConfigureTimeouts(listener.get());
-    if (!BindLoopback(listener.get(), ip_family) || listen(listener.get(), 1) != 0) {
-        return {.socket_error = WSAGetLastError()};
+    const SocketHandle cli{socket(af, SOCK_STREAM, IPPROTO_TCP)};
+    if (!cli.valid()) {
+        return {.err = WSAGetLastError()};
     }
-
-    sockaddr_storage endpoint{};
-    int endpoint_length = sizeof(endpoint);
-    if (getsockname(listener.get(), reinterpret_cast<sockaddr*>(&endpoint), &endpoint_length) !=
-        0) {
-        return {.socket_error = WSAGetLastError()};
+    SetTimeouts(cli.s);
+    if (connect(cli.s, reinterpret_cast<const sockaddr*>(&ep), ep_len) != 0) {
+        return {.err = WSAGetLastError()};
     }
-
-    const SocketHandle client{socket(family, SOCK_STREAM, IPPROTO_TCP)};
-    if (!client.valid()) {
-        return {.socket_error = WSAGetLastError()};
+    const SocketHandle srv{accept(ls.s, nullptr, nullptr)};
+    if (!srv.valid()) {
+        return {.err = WSAGetLastError()};
     }
-    ConfigureTimeouts(client.get());
-    if (connect(client.get(), reinterpret_cast<const sockaddr*>(&endpoint), endpoint_length) != 0) {
-        return {.socket_error = WSAGetLastError()};
-    }
-
-    const SocketHandle server{accept(listener.get(), nullptr, nullptr)};
-    if (!server.valid()) {
-        return {.socket_error = WSAGetLastError()};
-    }
-    ConfigureTimeouts(server.get());
-
-    std::array<char, kPayloadSize> payload{};
-    std::array<char, kPayloadSize> received{};
-    payload.fill('\x5a');
-    for (std::size_t index = 0U; index < repetitions; ++index) {
-        if (!SendAll(client.get(), payload) || !ReceiveAll(server.get(), received) ||
-            !SendAll(server.get(), payload) || !ReceiveAll(client.get(), received)) {
-            return {.socket_error = WSAGetLastError()};
+    SetTimeouts(srv.s);
+    std::array<char, kPayloadSize> pay{};
+    std::array<char, kPayloadSize> rx{};
+    pay.fill('\x5a');
+    for (std::size_t i = 0U; i < reps; ++i) {
+        if (!TransferAll(cli.s, pay, true) || !TransferAll(srv.s, rx, false) ||
+            !TransferAll(srv.s, pay, true) || !TransferAll(cli.s, rx, false)) {
+            return {.err = WSAGetLastError()};
         }
     }
-    return {.success = true,
-            .bytes_each_direction = static_cast<std::uint64_t>(kPayloadSize) * repetitions * 2U};
+    return {true, 0, static_cast<std::uint64_t>(kPayloadSize) * reps * 2U};
 }
 
-TrafficResult RunUdpLoopback(IpFamily ip_family, std::size_t repetitions) noexcept {
-    const int family = static_cast<int>(ip_family);
-    const SocketHandle server{socket(family, SOCK_DGRAM, IPPROTO_UDP)};
-    if (!server.valid()) {
-        return {.socket_error = WSAGetLastError()};
+TrafficResult RunUdpLoopback(IpFamily fam, std::size_t reps) noexcept {
+    const int af = static_cast<int>(fam);
+    const SocketHandle srv{socket(af, SOCK_DGRAM, IPPROTO_UDP)};
+    sockaddr_storage ep{};
+    int ep_len = sizeof(ep);
+    if (!srv.valid()) {
+        return {.err = WSAGetLastError()};
     }
-    ConfigureTimeouts(server.get());
-    if (!BindLoopback(server.get(), ip_family)) {
-        return {.socket_error = WSAGetLastError()};
+    SetTimeouts(srv.s);
+    if (!BindLoopback(srv.s, fam) ||
+        getsockname(srv.s, reinterpret_cast<sockaddr*>(&ep), &ep_len) != 0) {
+        return {.err = WSAGetLastError()};
     }
-
-    sockaddr_storage endpoint{};
-    int endpoint_length = sizeof(endpoint);
-    if (getsockname(server.get(), reinterpret_cast<sockaddr*>(&endpoint), &endpoint_length) != 0) {
-        return {.socket_error = WSAGetLastError()};
+    const SocketHandle cli{socket(af, SOCK_DGRAM, IPPROTO_UDP)};
+    if (!cli.valid()) {
+        return {.err = WSAGetLastError()};
     }
-
-    const SocketHandle client{socket(family, SOCK_DGRAM, IPPROTO_UDP)};
-    if (!client.valid()) {
-        return {.socket_error = WSAGetLastError()};
+    SetTimeouts(cli.s);
+    if (connect(cli.s, reinterpret_cast<const sockaddr*>(&ep), ep_len) != 0) {
+        return {.err = WSAGetLastError()};
     }
-    ConfigureTimeouts(client.get());
-    if (connect(client.get(), reinterpret_cast<const sockaddr*>(&endpoint), endpoint_length) != 0) {
-        return {.socket_error = WSAGetLastError()};
-    }
-
-    std::array<char, kPayloadSize> payload{};
-    std::array<char, kPayloadSize> received{};
-    payload.fill('\x6b');
+    std::array<char, kPayloadSize> pay{};
+    std::array<char, kPayloadSize> rx{};
+    pay.fill('\x6b');
     sockaddr_storage peer{};
-    for (std::size_t index = 0U; index < repetitions; ++index) {
-        if (send(client.get(), payload.data(), static_cast<int>(payload.size()), 0) !=
-            static_cast<int>(payload.size())) {
-            return {.socket_error = WSAGetLastError()};
-        }
-        int peer_length = sizeof(peer);
-        if (recvfrom(server.get(), received.data(), static_cast<int>(received.size()), 0,
-                     reinterpret_cast<sockaddr*>(&peer),
-                     &peer_length) != static_cast<int>(received.size())) {
-            return {.socket_error = WSAGetLastError()};
-        }
-        if (sendto(server.get(), payload.data(), static_cast<int>(payload.size()), 0,
-                   reinterpret_cast<const sockaddr*>(&peer),
-                   peer_length) != static_cast<int>(payload.size())) {
-            return {.socket_error = WSAGetLastError()};
-        }
-        if (recv(client.get(), received.data(), static_cast<int>(received.size()), 0) !=
-            static_cast<int>(received.size())) {
-            return {.socket_error = WSAGetLastError()};
+    constexpr int kPayloadLen = static_cast<int>(kPayloadSize);
+    for (std::size_t i = 0U; i < reps; ++i) {
+        int peer_addr_len = sizeof(peer);
+        if (send(cli.s, pay.data(), kPayloadLen, 0) != kPayloadLen ||
+            recvfrom(srv.s, rx.data(), kPayloadLen, 0, reinterpret_cast<sockaddr*>(&peer),
+                     &peer_addr_len) != kPayloadLen ||
+            sendto(srv.s, pay.data(), kPayloadLen, 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_addr_len) != kPayloadLen ||
+            recv(cli.s, rx.data(), kPayloadLen, 0) != kPayloadLen) {
+            return {.err = WSAGetLastError()};
         }
     }
-    return {.success = true,
-            .bytes_each_direction = static_cast<std::uint64_t>(kPayloadSize) * repetitions * 2U};
+    return {true, 0, static_cast<std::uint64_t>(kPayloadSize) * reps * 2U};
 }
 
-std::optional<ExpectedTraffic> RunTrafficMatrix(std::size_t repetitions) {
-    const auto tcp4 = RunTcpLoopback(IpFamily::V4, repetitions);
-    const auto tcp6 = RunTcpLoopback(IpFamily::V6, repetitions);
-    const auto udp4 = RunUdpLoopback(IpFamily::V4, repetitions);
-    const auto udp6 = RunUdpLoopback(IpFamily::V6, repetitions);
-    if (!tcp4.success || !tcp6.success || !udp4.success || !udp6.success) {
-        std::cerr << "Loopback traffic failed; WSA errors: " << tcp4.socket_error << ", "
-                  << tcp6.socket_error << ", " << udp4.socket_error << ", " << udp6.socket_error
-                  << '\n';
+std::optional<ExpectedTraffic> RunTrafficMatrix(std::size_t reps) {
+    const auto t4 = RunTcpLoopback(IpFamily::V4, reps);
+    const auto t6 = RunTcpLoopback(IpFamily::V6, reps);
+    const auto u4 = RunUdpLoopback(IpFamily::V4, reps);
+    const auto u6 = RunUdpLoopback(IpFamily::V6, reps);
+    if (!t4.ok || !t6.ok || !u4.ok || !u6.ok) {
+        std::cerr << "Loopback failed WSA: " << t4.err << "," << t6.err << "," << u4.err << ","
+                  << u6.err << '\n';
         return std::nullopt;
     }
     return ExpectedTraffic{
-        .tcp_bytes_each_direction = tcp4.bytes_each_direction + tcp6.bytes_each_direction,
-        .udp_bytes_each_direction = udp4.bytes_each_direction + udp6.bytes_each_direction,
-        .ipv4_bytes_each_direction = tcp4.bytes_each_direction + udp4.bytes_each_direction,
-        .ipv6_bytes_each_direction = tcp6.bytes_each_direction + udp6.bytes_each_direction,
-    };
+        t4.bytes_each_dir + t6.bytes_each_dir, u4.bytes_each_dir + u6.bytes_each_dir,
+        t4.bytes_each_dir + u4.bytes_each_dir, t6.bytes_each_dir + u6.bytes_each_dir};
 }
 
-const nfm::ranking::ApplicationCounters* FindApplication(
-    const nfm::ranking::CounterSnapshot& snapshot, std::string_view application_id) noexcept {
-    for (const auto& counters : snapshot.applications) {
-        if (counters.id == application_id) {
-            return &counters;
-        }
-    }
-    return nullptr;
+const nfm::ranking::ApplicationCounters* FindApp(const nfm::ranking::CounterSnapshot& snap,
+                                                 std::string_view id) noexcept {
+    const auto it =
+        std::ranges::find(snap.applications, id, &nfm::ranking::ApplicationCounters::id);
+    return it != snap.applications.end() ? &(*it) : nullptr;
 }
 
-struct SnapshotTransition final {
+struct SnapPair {
     const nfm::ranking::CounterSnapshot& before;
     const nfm::ranking::CounterSnapshot& after;
 };
 
-bool HasApplicationDelta(const SnapshotTransition transition,
-                         std::uint64_t minimum_each_direction) noexcept {
-    return std::ranges::any_of(transition.after.applications, [&](const auto& current) {
-        const auto* previous = FindApplication(transition.before, current.id);
-        const std::uint64_t previous_upload = previous != nullptr ? previous->upload_bytes : 0U;
-        const std::uint64_t previous_download = previous != nullptr ? previous->download_bytes : 0U;
-        return current.upload_bytes >= previous_upload &&
-               current.download_bytes >= previous_download &&
-               current.upload_bytes - previous_upload >= minimum_each_direction &&
-               current.download_bytes - previous_download >= minimum_each_direction;
+bool HasAppDelta(SnapPair sp, std::uint64_t min_each) noexcept {
+    return std::ranges::any_of(sp.after.applications, [&](const auto& c) {
+        const auto* p = FindApp(sp.before, c.id);
+        const std::uint64_t pu = p != nullptr ? p->upload_bytes : 0U;
+        const std::uint64_t pd = p != nullptr ? p->download_bytes : 0U;
+        return c.upload_bytes >= pu && c.download_bytes >= pd && c.upload_bytes - pu >= min_each &&
+               c.download_bytes - pd >= min_each;
     });
 }
 
-std::optional<std::string> CurrentApplicationId() {
-    FILETIME now{};
-    GetSystemTimeAsFileTime(&now);
-    const auto observed_at = nfm::process::FileTimeToTraceTimePoint(now);
-    if (!observed_at.has_value()) {
+std::optional<std::string> CurrentAppId() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    const auto obs = nfm::process::FileTimeToTraceTimePoint(ft);
+    if (!obs) {
         return std::nullopt;
     }
-    const nfm::process::ProcessProbeRequest request{
-        .instance = {.pid = GetCurrentProcessId(), .generation = 1U},
-        .observed_at = observed_at.value(),
-    };
-    const auto probed = nfm::process::ProbeWindowsProcess(request);
-    if (!probed.ok()) {
+    const nfm::process::ProcessProbeRequest req{{GetCurrentProcessId(), 1U}, *obs};
+    const auto p = nfm::process::ProbeWindowsProcess(req);
+    if (!p.ok()) {
         return std::nullopt;
     }
-    const auto resolved = nfm::process::ResolveApplicationIdentity(request.instance, probed.data);
-    if (!resolved.ok()) {
-        return std::nullopt;
-    }
-    return resolved.identity.id;
+    const auto r = nfm::process::ResolveApplicationIdentity(req.instance, p.data);
+    return r.ok() ? std::optional{r.identity.id} : std::nullopt;
 }
 
-template <typename Predicate> bool WaitUntil(Predicate predicate) {
-    const auto deadline = std::chrono::steady_clock::now() + kObservationTimeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) {
+template <typename Pred> bool WaitUntil(Pred pred) {
+    const auto dl = std::chrono::steady_clock::now() + kTimeout;
+    while (std::chrono::steady_clock::now() < dl) {
+        if (pred()) {
             return true;
         }
         std::this_thread::sleep_for(10ms);
     }
-    return predicate();
+    return pred();
 }
 
-std::optional<std::uint64_t> ApplicationBytes(nfm::collector::WindowsEtwSession& session,
-                                              std::string_view application_id,
-                                              nfm::ranking::TrafficDirection direction) {
-    const auto snapshot = session.MakeSnapshot(std::chrono::steady_clock::now());
-    const auto* counters = FindApplication(snapshot, application_id);
-    if (counters == nullptr) {
+std::optional<std::uint64_t> AppBytes(nfm::collector::WindowsEtwSession& sess, std::string_view id,
+                                      nfm::ranking::TrafficDirection dir) {
+    const auto snap = sess.MakeSnapshot(std::chrono::steady_clock::now());
+    const auto* c = FindApp(snap, id);
+    if (c == nullptr) {
         return std::nullopt;
     }
-    return direction == nfm::ranking::TrafficDirection::Upload ? counters->upload_bytes
-                                                               : counters->download_bytes;
+    return dir == nfm::ranking::TrafficDirection::Upload ? c->upload_bytes : c->download_bytes;
 }
 
-std::optional<std::wstring> CurrentExecutablePath() {
-    std::vector<wchar_t> module_path(32'768U);
-    const DWORD length =
-        GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
-    if (length == 0U || length >= module_path.size()) {
-        std::cerr << "GetModuleFileNameW failed: " << GetLastError() << '\n';
-        return std::nullopt;
-    }
-    return std::wstring{module_path.data(), length};
+std::optional<std::wstring> ExePath() {
+    std::vector<wchar_t> buf(32'768U);
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    return (n > 0U && n < buf.size()) ? std::optional{std::wstring{buf.data(), n}} : std::nullopt;
 }
 
-bool StartChildTrafficProcess() {
-    const auto module_path = CurrentExecutablePath();
-    if (!module_path.has_value()) {
+bool RunChildProcess(HANDLE token, std::wstring_view arg) {
+    const auto exe = ExePath();
+    if (!exe) {
         return false;
     }
-    std::wstring command = L"\"" + *module_path + L"\" --child";
-    STARTUPINFOW startup{.cb = sizeof(STARTUPINFOW)};
-    PROCESS_INFORMATION process{};
-    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                       nullptr, &startup, &process) == FALSE) {
-        std::cerr << "CreateProcessW failed: " << GetLastError() << '\n';
+    std::wstring cmd = L"\"" + *exe + L"\" " + std::wstring{arg};
+    STARTUPINFOW si{.cb = sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = token != nullptr
+                        ? CreateProcessAsUserW(token, nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                                               CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)
+                        : CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (ok == FALSE) {
         return false;
     }
-    const Win32Handle process_handle{process.hProcess};
-    const Win32Handle thread_handle{process.hThread};
-    if (WaitForSingleObject(process_handle.get(), 15'000U) != WAIT_OBJECT_0) {
-        std::cerr << "Child traffic process timed out\n";
+    const Win32Handle ph{pi.hProcess};
+    const Win32Handle th{pi.hThread};
+    if (WaitForSingleObject(ph.h, 15'000U) != WAIT_OBJECT_0) {
+        static_cast<void>(TerminateProcess(ph.h, ERROR_TIMEOUT));
+        static_cast<void>(WaitForSingleObject(ph.h, 5'000U));
         return false;
     }
-    DWORD exit_code = 1U;
-    if (GetExitCodeProcess(process_handle.get(), &exit_code) == FALSE || exit_code != 0U) {
-        std::cerr << "Child traffic process failed: " << exit_code << '\n';
-        return false;
-    }
-    return true;
+    DWORD ec = 1U;
+    return GetExitCodeProcess(ph.h, &ec) != FALSE && ec == 0U;
 }
 
-bool RunDeElevatedAccessDeniedProcess() {
-    const auto module_path = CurrentExecutablePath();
-    if (!module_path.has_value()) {
+bool RunDeElevatedAccessDenied() {
+    SAFER_LEVEL_HANDLE raw_lvl{};
+    HANDLE raw_tok{};
+    HANDLE raw_mem{};
+    if (SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, &raw_lvl,
+                         nullptr) == FALSE) {
         return false;
     }
-
-    SAFER_LEVEL_HANDLE safer_level_raw{};
-    if (SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN,
-                         &safer_level_raw, nullptr) == FALSE) {
-        std::cerr << "SaferCreateLevel(NormalUser) failed: " << GetLastError() << '\n';
+    const SaferHandle lvl{raw_lvl};
+    if (SaferComputeTokenFromLevel(lvl.h, nullptr, &raw_tok, 0U, nullptr) == FALSE) {
         return false;
     }
-    const SaferLevelHandle safer_level{safer_level_raw};
-
-    HANDLE standard_token_raw{};
-    if (SaferComputeTokenFromLevel(safer_level.get(), nullptr, &standard_token_raw, 0U, nullptr) ==
-        FALSE) {
-        std::cerr << "SaferComputeTokenFromLevel(NormalUser) failed: " << GetLastError() << '\n';
+    const Win32Handle tok{raw_tok};
+    DWORD restr = 0U;
+    DWORD rlen = 0U;
+    alignas(DWORD) std::array<std::byte, SECURITY_MAX_SID_SIZE> sid{};
+    auto sid_sz = static_cast<DWORD>(sid.size());
+    BOOL is_admin = TRUE;
+    if (GetTokenInformation(tok.h, TokenHasRestrictions, &restr, sizeof(restr), &rlen) == FALSE ||
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid.data(), &sid_sz) == FALSE ||
+        DuplicateTokenEx(tok.h, TOKEN_QUERY, nullptr, SecurityIdentification, TokenImpersonation,
+                         &raw_mem) == FALSE) {
         return false;
     }
-    const Win32Handle standard_token{standard_token_raw};
-
-    DWORD has_restrictions{};
-    DWORD returned_length{};
-    if (GetTokenInformation(standard_token.get(), TokenHasRestrictions, &has_restrictions,
-                            sizeof(has_restrictions), &returned_length) == FALSE) {
-        std::cerr << "GetTokenInformation(NormalUser restrictions) failed: " << GetLastError()
-                  << '\n';
+    const Win32Handle mem{raw_mem};
+    if (CheckTokenMembership(mem.h, sid.data(), &is_admin) == FALSE || restr == 0U ||
+        is_admin != FALSE) {
         return false;
     }
-
-    alignas(DWORD) std::array<std::byte, SECURITY_MAX_SID_SIZE> administrators_sid{};
-    auto administrators_sid_size = static_cast<DWORD>(administrators_sid.size());
-    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, administrators_sid.data(),
-                           &administrators_sid_size) == FALSE) {
-        std::cerr << "CreateWellKnownSid(Administrators) failed: " << GetLastError() << '\n';
-        return false;
-    }
-    HANDLE membership_token_raw{};
-    if (DuplicateTokenEx(standard_token.get(), TOKEN_QUERY, nullptr, SecurityIdentification,
-                         TokenImpersonation, &membership_token_raw) == FALSE) {
-        std::cerr << "DuplicateTokenEx(NormalUser membership) failed: " << GetLastError() << '\n';
-        return false;
-    }
-    const Win32Handle membership_token{membership_token_raw};
-    BOOL is_administrator{};
-    if (CheckTokenMembership(membership_token.get(), administrators_sid.data(),
-                             &is_administrator) == FALSE) {
-        std::cerr << "CheckTokenMembership(Administrators) failed: " << GetLastError() << '\n';
-        return false;
-    }
-    if (has_restrictions == 0U || is_administrator != FALSE) {
-        std::cerr << "Safer NormalUser did not produce a restricted non-administrator token\n";
-        return false;
-    }
-
-    std::wstring command = L"\"" + *module_path + L"\" --expect-access-denied";
-    STARTUPINFOW startup{.cb = sizeof(STARTUPINFOW)};
-    PROCESS_INFORMATION process{};
-    if (CreateProcessAsUserW(standard_token.get(), nullptr, command.data(), nullptr, nullptr, FALSE,
-                             CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) == FALSE) {
-        std::cerr << "CreateProcessAsUserW with Safer NormalUser token failed: " << GetLastError()
-                  << '\n';
-        return false;
-    }
-    const Win32Handle process_handle{process.hProcess};
-    const Win32Handle thread_handle{process.hThread};
-    if (WaitForSingleObject(process_handle.get(), 15'000U) != WAIT_OBJECT_0) {
-        std::cerr << "De-elevated ETW child timed out\n";
-        static_cast<void>(TerminateProcess(process_handle.get(), ERROR_TIMEOUT));
-        static_cast<void>(WaitForSingleObject(process_handle.get(), 5'000U));
-        return false;
-    }
-    DWORD exit_code = 1U;
-    if (GetExitCodeProcess(process_handle.get(), &exit_code) == FALSE || exit_code != 0U) {
-        std::cerr << "De-elevated ETW child failed: " << exit_code << '\n';
-        return false;
-    }
-    return true;
+    return RunChildProcess(tok.h, L"--expect-access-denied");
 }
 
-bool SessionNoLongerExists() noexcept {
-    constexpr std::size_t name_bytes = sizeof(L"NetworkFlowMonitor.SystemTrace");
+bool SessionGone() noexcept {
+    constexpr std::size_t kNameBytes = sizeof(L"NetworkFlowMonitor.SystemTrace");
     alignas(EVENT_TRACE_PROPERTIES)
-        std::array<std::byte, sizeof(EVENT_TRACE_PROPERTIES) + name_bytes>
-            buffer{};
-    auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buffer.data());
-    properties->Wnode.BufferSize = static_cast<ULONG>(buffer.size());
-    properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-    std::memcpy(buffer.data() + properties->LoggerNameOffset,
-                nfm::collector::WindowsEtwSessionName(), name_bytes);
-    return ControlTraceW(0U, nfm::collector::WindowsEtwSessionName(), properties,
+        std::array<std::byte, sizeof(EVENT_TRACE_PROPERTIES) + kNameBytes>
+            buf{};
+    auto* p = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
+    p->Wnode.BufferSize = static_cast<ULONG>(buf.size());
+    p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    std::memcpy(buf.data() + p->LoggerNameOffset, nfm::collector::WindowsEtwSessionName(),
+                kNameBytes);
+    return ControlTraceW(0U, nfm::collector::WindowsEtwSessionName(), p,
                          EVENT_TRACE_CONTROL_QUERY) == ERROR_WMI_INSTANCE_NOT_FOUND;
 }
 
-int RunChildMode() {
-    const WinsockRuntime winsock;
-    if (!winsock.ok()) {
-        return winsock.error();
-    }
-    const auto traffic = RunTcpLoopback(IpFamily::V4, 4U);
-    return traffic.success ? 0 : traffic.socket_error;
-}
-
-int RunAccessDeniedMode() {
-    nfm::collector::WindowsEtwApi api;
-    nfm::collector::WindowsEtwSession session{api};
-    const auto started = session.Start();
-    if (started.error == nfm::collector::WindowsEtwSessionError::AccessDenied &&
-        (started.win32_error == ERROR_ACCESS_DENIED ||
-         started.win32_error == ERROR_PRIVILEGE_NOT_HELD)) {
-        return 0;
-    }
-    if (started.ok()) {
-        static_cast<void>(session.Stop());
-    }
-    std::cerr << "De-elevated ETW start returned error class "
-              << static_cast<unsigned>(started.error) << " and Win32 error " << started.win32_error
-              << '\n';
-    return 1;
-}
-
 int RunIntegration() {
-    const auto integration_started_at = std::chrono::steady_clock::now();
-    TestContext context;
-    const WinsockRuntime winsock;
-    context.Check(winsock.ok(), "Winsock 2.2 starts");
-    if (!winsock.ok()) {
-        return context.failures();
-    }
-
-    const auto application_id = CurrentApplicationId();
-    context.Check(application_id.has_value(), "current executable identity resolves");
-    if (!application_id.has_value()) {
-        return context.failures();
+    TestContext ctx;
+    const WinsockRuntime wsa;
+    ctx.Check(wsa.ok, "Winsock starts");
+    const auto app_id = CurrentAppId();
+    ctx.Check(app_id.has_value(), "current app ID resolves");
+    if (!wsa.ok || !app_id) {
+        return ctx.failures();
     }
 
     nfm::collector::WindowsEtwApi api;
-    nfm::collector::WindowsEtwSession session{api};
-    const auto started = session.Start();
-    if (started.error == nfm::collector::WindowsEtwSessionError::AccessDenied) {
-        std::cerr << "Administrator elevation is required for collector.etw_integration; Win32 "
-                     "error: "
-                  << started.win32_error << '\n';
-    } else if (!started.ok()) {
-        std::cerr << "StartTrace/OpenTrace failed; error class: "
-                  << static_cast<unsigned>(started.error)
-                  << ", Win32 error: " << started.win32_error << '\n';
-    }
-    context.Check(started.ok(), "custom real-time system logger starts");
-    if (!started.ok()) {
-        return context.failures();
+    nfm::collector::WindowsEtwSession sess{api};
+    const auto st = sess.Start();
+    ctx.Check(st.ok(), "ETW system logger starts");
+    if (!st.ok()) {
+        return ctx.failures();
     }
 
-    context.Check(session.FlushAndQuery().ok(), "initial ETW flush/query succeeds");
-    context.Check(
-        WaitUntil([&session] { return session.health().system_process_rundown_confirmed; }),
-        "DCStart confirms PID 4 with System image hint");
+    ctx.Check(sess.FlushAndQuery().ok(), "initial flush/query");
+    ctx.Check(WaitUntil([&] { return sess.health().system_process_rundown_confirmed; }),
+              "DCStart confirms PID 4");
 
-    const auto baseline_upload =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Upload)
-            .value_or(0U);
-    const auto baseline_download =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Download)
-            .value_or(0U);
-    const auto matrix = RunTrafficMatrix(2U);
-    context.Check(matrix.has_value(), "TCP/UDP IPv4/IPv6 loopback matrix completes");
-    if (matrix.has_value()) {
-        context.Check(session.FlushAndQuery().ok(), "traffic ETW flush/query succeeds");
-        const auto expected_upload = baseline_upload + matrix->total_each_direction();
-        const auto expected_download = baseline_download + matrix->total_each_direction();
-        context.Check(WaitUntil([&] {
-                          return ApplicationBytes(session, *application_id,
-                                                  nfm::ranking::TrafficDirection::Upload)
-                                         .value_or(0U) >= expected_upload &&
-                                 ApplicationBytes(session, *application_id,
-                                                  nfm::ranking::TrafficDirection::Download)
-                                         .value_or(0U) >= expected_download;
-                      }),
-                      "payload PID attributes matrix bytes to current executable");
-        const auto health = session.health();
-        context.Check(health.tcp_bytes >= matrix->tcp_bytes_each_direction * 2U &&
-                          health.udp_bytes >= matrix->udp_bytes_each_direction * 2U,
-                      "TCP and UDP bytes observed");
-        context.Check(health.ipv4_bytes >= matrix->ipv4_bytes_each_direction * 2U &&
-                          health.ipv6_bytes >= matrix->ipv6_bytes_each_direction * 2U,
-                      "IPv4 and IPv6 bytes observed");
+    using Dir = nfm::ranking::TrafficDirection;
+    const auto base_u = AppBytes(sess, *app_id, Dir::Upload).value_or(0U);
+    const auto base_d = AppBytes(sess, *app_id, Dir::Download).value_or(0U);
+    const auto mat = RunTrafficMatrix(2U);
+    ctx.Check(mat.has_value(), "TCP/UDP IPv4/IPv6 loopback matrix");
+    if (mat) {
+        ctx.Check(sess.FlushAndQuery().ok(), "matrix flush/query");
+        ctx.Check(
+            WaitUntil([&] {
+                return AppBytes(sess, *app_id, Dir::Upload).value_or(0U) >= base_u + mat->total() &&
+                       AppBytes(sess, *app_id, Dir::Download).value_or(0U) >= base_d + mat->total();
+            }),
+            "matrix bytes attributed");
+        const auto h = sess.health();
+        ctx.Check(h.tcp_bytes >= mat->tcp * 2U && h.udp_bytes >= mat->udp * 2U &&
+                      h.ipv4_bytes >= mat->ipv4 * 2U && h.ipv6_bytes >= mat->ipv6 * 2U,
+                  "TCP/UDP/IPv4/IPv6 bytes observed");
     }
 
-    const auto before_child_snapshot = session.MakeSnapshot(std::chrono::steady_clock::now());
-    const auto before_child_ends = session.health().process_end_events;
-    context.Check(StartChildTrafficProcess(), "short-lived child sends loopback traffic and exits");
-    context.Check(session.FlushAndQuery().ok(), "child ETW flush/query succeeds");
-    constexpr std::uint64_t child_bytes_each_direction = kPayloadSize * 4U * 2U;
-    context.Check(WaitUntil([&] {
-                      const auto health = session.health();
-                      return health.process_end_events > before_child_ends &&
-                             HasApplicationDelta(
-                                 {.before = before_child_snapshot,
-                                  .after = session.MakeSnapshot(std::chrono::steady_clock::now())},
-                                 child_bytes_each_direction);
-                  }),
-                  "retired child instance retains a complete application-bucket delta");
+    const auto pre_child = sess.MakeSnapshot(std::chrono::steady_clock::now());
+    const auto pre_ends = sess.health().process_end_events;
+    ctx.Check(RunChildProcess(nullptr, L"--child"), "short-lived child traffic");
+    ctx.Check(sess.FlushAndQuery().ok(), "child flush/query");
+    constexpr std::uint64_t kChildBytes = kPayloadSize * 4U * 2U;
+    ctx.Check(WaitUntil([&] {
+                  return sess.health().process_end_events > pre_ends &&
+                         HasAppDelta(
+                             {pre_child, sess.MakeSnapshot(std::chrono::steady_clock::now())},
+                             kChildBytes);
+              }),
+              "child delta retained");
 
-    const auto before_burst_upload =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Upload)
-            .value_or(0U);
-    const auto before_burst_download =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Download)
-            .value_or(0U);
-    const auto before_loss = session.health().events_lost + session.health().log_buffers_lost +
-                             session.health().realtime_buffers_lost;
+    const auto pre_u = AppBytes(sess, *app_id, Dir::Upload).value_or(0U);
+    const auto pre_d = AppBytes(sess, *app_id, Dir::Download).value_or(0U);
+    const auto loss_sum = [](const nfm::collector::CollectorHealth& h) {
+        return h.events_lost + h.log_buffers_lost + h.realtime_buffers_lost;
+    };
+    const auto pre_loss = loss_sum(sess.health());
     const auto burst = RunTcpLoopback(IpFamily::V4, 128U);
-    context.Check(burst.success, "bounded high-rate TCP burst completes");
-    context.Check(session.FlushAndQuery().ok(), "burst ETW flush/query succeeds");
-    if (burst.success) {
-        const bool burst_accounted = WaitUntil([&] {
-            const auto health = session.health();
-            const auto current_loss =
-                health.events_lost + health.log_buffers_lost + health.realtime_buffers_lost;
-            const bool complete =
-                ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Upload)
-                        .value_or(0U) >= before_burst_upload + burst.bytes_each_direction &&
-                ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Download)
-                        .value_or(0U) >= before_burst_download + burst.bytes_each_direction;
-            return complete || current_loss > before_loss;
-        });
-        context.Check(burst_accounted, "burst is complete or ETW loss is visible");
-        const auto health = session.health();
-        const auto current_loss =
-            health.events_lost + health.log_buffers_lost + health.realtime_buffers_lost;
-        if (current_loss > before_loss) {
-            context.Check(health.state == nfm::collector::CollectorState::Degraded &&
-                              (current_loss != 0U || health.unmatched_network_bytes != 0U),
-                          "loss degrades health with diagnostic evidence");
+    ctx.Check(burst.ok && sess.FlushAndQuery().ok(), "burst completes");
+    if (burst.ok) {
+        ctx.Check(WaitUntil([&] {
+                      return (AppBytes(sess, *app_id, Dir::Upload).value_or(0U) >=
+                                  pre_u + burst.bytes_each_dir &&
+                              AppBytes(sess, *app_id, Dir::Download).value_or(0U) >=
+                                  pre_d + burst.bytes_each_dir) ||
+                             loss_sum(sess.health()) > pre_loss;
+                  }),
+                  "burst complete or loss visible");
+        const auto h = sess.health();
+        if (loss_sum(h) > pre_loss) {
+            ctx.Check(h.state == nfm::collector::CollectorState::Degraded,
+                      "loss degrades collector health");
         }
     }
 
-    const auto schemas = session.observed_schemas();
-    constexpr std::uint32_t version2 = 1U << 2U;
-    constexpr std::uint32_t network_opcodes = (1U << 10U) | (1U << 11U) | (1U << 26U) | (1U << 27U);
-    constexpr std::uint32_t process_opcodes = (1U << 1U) | (1U << 2U) | (1U << 3U);
-    context.Check((schemas.tcp.version_mask & version2) != 0U &&
-                      (schemas.tcp.version2_opcode_mask & network_opcodes) == network_opcodes,
-                  "live TCP version/opcode matrix observed");
-    context.Check((schemas.udp.version_mask & version2) != 0U &&
-                      (schemas.udp.version2_opcode_mask & network_opcodes) == network_opcodes,
-                  "live UDP version/opcode matrix observed");
-    const bool complete_process_schema =
-        (schemas.process.version2_opcode_mask & process_opcodes) == process_opcodes ||
-        (schemas.process.version3_opcode_mask & process_opcodes) == process_opcodes ||
-        (schemas.process.version4_opcode_mask & process_opcodes) == process_opcodes;
-    context.Check(complete_process_schema,
-                  "live process Start/End/DCStart uses one supported schema version");
+    const auto sc = sess.observed_schemas();
+    constexpr std::uint32_t kV2 = 1U << 2U;
+    constexpr std::uint32_t kNetOps = (1U << 10U) | (1U << 11U) | (1U << 26U) | (1U << 27U);
+    constexpr std::uint32_t kProcOps = (1U << 1U) | (1U << 2U) | (1U << 3U);
+    ctx.Check((sc.tcp.version_mask & kV2) != 0U &&
+                  (sc.tcp.version2_opcode_mask & kNetOps) == kNetOps &&
+                  (sc.udp.version_mask & kV2) != 0U &&
+                  (sc.udp.version2_opcode_mask & kNetOps) == kNetOps &&
+                  ((sc.process.version2_opcode_mask & kProcOps) == kProcOps ||
+                   (sc.process.version3_opcode_mask & kProcOps) == kProcOps ||
+                   (sc.process.version4_opcode_mask & kProcOps) == kProcOps),
+              "live TCP/UDP/Process schemas observed");
 
-    const auto statistics = session.statistics();
-    const auto health = session.health();
-    const auto final_upload =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Upload);
-    const auto final_download =
-        ApplicationBytes(session, *application_id, nfm::ranking::TrafficDirection::Download);
-    const auto final_snapshot = session.MakeSnapshot(std::chrono::steady_clock::now());
-    std::cout << "ETW live diagnostics: buffers=" << statistics.number_of_buffers
-              << ", buffer_kib=" << statistics.buffer_size_kib
-              << ", events_lost=" << statistics.loss.events_lost
-              << ", log_buffers_lost=" << statistics.loss.log_buffers_lost
-              << ", realtime_buffers_lost=" << statistics.loss.realtime_buffers_lost
-              << ", received=" << health.events_received << ", decoded=" << health.events_decoded
-              << ", tcp_versions=0x" << std::hex << schemas.tcp.version_mask << ", tcp_opcodes=0x"
-              << schemas.tcp.opcode_mask << ", udp_versions=0x" << schemas.udp.version_mask
-              << ", udp_opcodes=0x" << schemas.udp.opcode_mask << ", process_versions=0x"
-              << schemas.process.version_mask << ", process_opcodes=0x"
-              << schemas.process.opcode_mask << ", process_v2_opcodes=0x"
-              << schemas.process.version2_opcode_mask << ", process_v3_opcodes=0x"
-              << schemas.process.version3_opcode_mask << ", process_v4_opcodes=0x"
-              << schemas.process.version4_opcode_mask << std::dec
-              << ", process_start=" << health.process_start_events
-              << ", process_rundown=" << health.process_rundown_events
-              << ", process_end=" << health.process_end_events
-              << ", process_probe_failures=" << health.process_probe_failures
-              << ", malformed=" << health.malformed_events
-              << ", unsupported_schema=" << health.unsupported_schema_events
-              << ", unmatched_bytes=" << health.unmatched_network_bytes
-              << ", first_error_domain=" << static_cast<unsigned>(health.first_error.domain)
-              << ", first_error_stage=" << static_cast<unsigned>(health.first_error.stage)
-              << ", first_error_code=" << health.first_error.code
-              << ", last_error_domain=" << static_cast<unsigned>(health.last_error.domain)
-              << ", last_error_stage=" << static_cast<unsigned>(health.last_error.stage)
-              << ", last_error_code=" << health.last_error.code
-              << ", app_found=" << (final_upload.has_value() && final_download.has_value())
-              << ", app_upload=" << final_upload.value_or(0U)
-              << ", app_download=" << final_download.value_or(0U)
-              << ", snapshot_apps=" << final_snapshot.applications.size() << ", duration_ms="
-              << std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now() - integration_started_at)
-                     .count()
-              << '\n';
-
-    context.Check(session.Stop().ok(), "live session stops and worker joins");
-    context.Check(SessionNoLongerExists(), "named ETW session no longer exists after Stop");
-    context.Check(RunDeElevatedAccessDeniedProcess(),
-                  "de-elevated child reports explicit ETW AccessDenied");
-    return context.failures();
+    ctx.Check(sess.Stop().ok() && SessionGone(), "session stops cleanly");
+    ctx.Check(RunDeElevatedAccessDenied(), "de-elevated child gets AccessDenied");
+    return ctx.failures();
 }
 
 } // namespace
@@ -785,10 +487,25 @@ int main(int argc, char** argv) {
     static_cast<void>(
         SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX));
     if (argc == 2 && std::string_view{argv[1]} == "--child") {
-        return RunChildMode();
+        const WinsockRuntime wsa;
+        if (!wsa.ok) {
+            return wsa.err;
+        }
+        const auto r = RunTcpLoopback(IpFamily::V4, 4U);
+        return r.ok ? 0 : r.err;
     }
     if (argc == 2 && std::string_view{argv[1]} == "--expect-access-denied") {
-        return RunAccessDeniedMode();
+        nfm::collector::WindowsEtwApi api;
+        nfm::collector::WindowsEtwSession sess{api};
+        const auto st = sess.Start();
+        if (st.error == nfm::collector::WindowsEtwSessionError::AccessDenied &&
+            (st.win32_error == ERROR_ACCESS_DENIED || st.win32_error == ERROR_PRIVILEGE_NOT_HELD)) {
+            return 0;
+        }
+        if (st.ok()) {
+            static_cast<void>(sess.Stop());
+        }
+        return 1;
     }
     return RunIntegration();
 }

@@ -19,6 +19,22 @@ struct DipSize {
     float height{0.0F};
 };
 
+struct ClientPointPx {
+    int x_px{0};
+    int y_px{0};
+};
+
+struct SurfaceSizePx {
+    int width_px{0};
+    int height_px{0};
+};
+
+struct SurfacePresentationOptions {
+    bool dark_mode{true};
+    bool chinese_locale{false};
+    bool reduced_motion{false};
+};
+
 struct DipRect {
     float left{0.0F};
     float top{0.0F};
@@ -71,7 +87,8 @@ struct FloatTransitionSpec {
 
 class AnimatedFloat {
   public:
-    explicit AnimatedFloat(float initial_value = 0.0F) noexcept
+    AnimatedFloat() noexcept = default;
+    explicit AnimatedFloat(float initial_value) noexcept
         : current_(initial_value), start_(initial_value), target_(initial_value) {}
 
     void snap(float value) noexcept;

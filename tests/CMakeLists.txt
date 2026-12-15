@@ -1,13 +1,9 @@
 set(NFM_TEST_SUITES
-    "app_runtime_tests.cpp|app.runtime|core"
     "config_tests.cpp|config.suite|core"
     "process_tests.cpp|process.suite|collector"
     "ranking_tests.cpp|ranking.suite|collector"
     "collector_tests.cpp|collector.suite|collector"
     "etw_integration_tests.cpp|collector.etw_integration|collector,requires-admin"
-    "ipc_protocol_tests.cpp|ipc.protocol|protocol,ipc"
-    "ipc_session_tests.cpp|ipc.session|ipc"
-    "ipc_integration_tests.cpp|ipc.integration|ipc,requires-admin"
     "host_tests.cpp|host.suite|host"
 )
 
@@ -32,10 +28,8 @@ nfm_enable_static_analysis(nfm_tests)
 target_link_libraries(
     nfm_tests
     PRIVATE
-        nfm_runtime
         nfm_host
         nfm_collector
-        nfm_ipc
         nfm_process
         nfm_ranking
         nfm_config
@@ -53,13 +47,4 @@ foreach(entry IN LISTS NFM_TEST_SUITES)
     set_tests_properties(${test_name} PROPERTIES LABELS "${labels}")
 endforeach()
 
-set_tests_properties(
-    collector.suite
-    ipc.protocol
-    ipc.session
-    ipc.integration
-    host.suite
-    PROPERTIES RESOURCE_LOCK nfm_named_pipe
-)
-set_tests_properties(ipc.integration PROPERTIES RUN_SERIAL TRUE)
 set_tests_properties(collector.etw_integration PROPERTIES RUN_SERIAL TRUE)

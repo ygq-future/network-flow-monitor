@@ -2,7 +2,7 @@
 #define NETWORK_FLOW_MONITOR_HOST_SURFACE_NATIVE_MONITOR_SURFACE_H
 
 #include "network_flow_monitor/config/app_config.h"
-#include "network_flow_monitor/host/bridge/bridge_types.h"
+#include "network_flow_monitor/host/host_types.h"
 #include "network_flow_monitor/host/surface/monitor_surface_model.h"
 
 #include <chrono>
@@ -19,16 +19,6 @@
 
 namespace nfm::host::surface {
 
-struct ClientPointPx {
-    int x_px{0};
-    int y_px{0};
-};
-
-struct SurfaceSizePx {
-    int width_px{0};
-    int height_px{0};
-};
-
 class NativeMonitorSurface {
   public:
     NativeMonitorSurface();
@@ -44,10 +34,10 @@ class NativeMonitorSurface {
 
     void set_config(const config::AppConfig& config, SurfacePresentationOptions options);
     void set_surface_state(SurfaceVisibilityState state);
-    void on_traffic_tick(const bridge::TrafficTickDto& tick);
-    void on_ranking_snapshot(const bridge::RankingSnapshotDto& snapshot);
-    void on_collector_status(const bridge::CollectorStatusDto& status);
-    void on_session_reset(const bridge::SessionResetDto& reset);
+    void on_traffic_tick(const TrafficTick& tick);
+    void on_ranking_snapshot(const RankingSnapshot& snapshot);
+    void on_collector_status(const CollectorStatus& status);
+    void on_session_reset(const SessionReset& reset);
     void on_window_resized(SurfaceSizePx size);
     void on_dpi_changed(std::uint32_t dpi);
 

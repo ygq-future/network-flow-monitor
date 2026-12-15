@@ -13,8 +13,8 @@ enum class CollectorLogSeverity : std::uint8_t {
     Error,
 };
 
-// Process-scoped append-only log for the portable collector. The collector owns no UI, no config
-// store and no shell, so this file is the only record that survives after the IPC pipe is gone.
+// Append-only ETW session log, opened by the host for the in-process collector. It keeps the raw
+// session start/stop/stall edges that the host's own diagnostic stream does not observe.
 // Writes are no-ops until OpenCollectorLog succeeds.
 void OpenCollectorLog(const std::filesystem::path& file_path) noexcept;
 void CloseCollectorLog() noexcept;

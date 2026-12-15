@@ -134,8 +134,7 @@ class WindowsEtwSession {
         std::chrono::steady_clock::time_point captured_at) const;
     // Advances the accumulator and process-tracker retention watermark from the wall clock. The
     // realtime buffer callback reports CurrentTime as 0, so the watermark must never depend on it;
-    // without this inactive applications never expire and the ranking snapshot eventually exceeds
-    // the IPC payload cap.
+    // without this inactive applications never expire and memory grows for the whole session.
     void AdvanceWatermarkToWallClock() noexcept;
     // Marks the realtime pipeline failed after IsEtwDeliveryStalled() saw stack traffic without any
     // trace event; the published status then reports an inactive session with a reason.

@@ -18,17 +18,6 @@ Import-Module (Join-Path $vsInstall 'Common7\Tools\Microsoft.VisualStudio.DevShe
 Enter-VsDevShell -VsInstallPath $vsInstall -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
 $cmake = (& $vswhere -latest -products * -find 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' | Select-Object -First 1)
 $cpack = (& $vswhere -latest -products * -find 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cpack.exe' | Select-Object -First 1)
-$frontendRoot = Join-Path $projectRoot 'apps\nfm-ui'
-$frontendManifest = Join-Path $frontendRoot 'package.json'
-if (Test-Path -LiteralPath $frontendManifest) {
-    Push-Location $frontendRoot
-    try {
-        Invoke-Native 'bun' @('install', '--frozen-lockfile')
-        Invoke-Native 'bun' @('run', 'build')
-    } finally {
-        Pop-Location
-    }
-}
 
 $preset = "windows-x64-$($Configuration.ToLowerInvariant())"
 $buildRoot = Join-Path $projectRoot "build\$preset"
@@ -47,7 +36,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
 try {
     $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
-    foreach ($required in @('NetworkFlowMonitor.exe', 'nfm-collector.exe', 'ui/index.html', 'README.md', 'LICENSE')) {
+    foreach ($required in @('NetworkFlowMonitor.exe', 'README.md', 'LICENSE')) {
         if ($entryNames -notcontains $required) {
             throw "Portable archive is missing required entry: $required"
         }

@@ -1,8 +1,7 @@
 #ifndef NETWORK_FLOW_MONITOR_HOST_HISTORY_TRAFFIC_HISTORY_STORE_H
 #define NETWORK_FLOW_MONITOR_HOST_HISTORY_TRAFFIC_HISTORY_STORE_H
 
-#include "network_flow_monitor/host/bridge/bridge_types.h"
-#include "network_flow_monitor/ipc/protocol_types.h"
+#include "network_flow_monitor/host/host_types.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -50,19 +49,11 @@ class TrafficHistoryStore {
 
     void on_session_reset(std::string_view collector_instance_id);
 
-    // Records incremental traffic deltas from an incoming Collector RankingSnapshotMessage,
-    // automatically skipping applications matching excluded_programs.
-    // Returns true if any non-zero byte delta was recorded.
-    bool record_snapshot(const ipc::RankingSnapshotMessage& snapshot,
+    bool record_snapshot(const RankingSnapshot& snapshot,
                          const std::vector<std::string>& excluded_programs);
 
-    // Exports the non-excluded 2D history view (sorted newest date first, apps by total bytes
-    // desc).
-    [[nodiscard]] bridge::TrafficHistoryDto export_dto(
-        const std::vector<std::string>& excluded_programs, bool resolve_icons = true) const;
-
-    // Distinct executable paths present in the history (used to warm the icon cache off-thread).
-    [[nodiscard]] std::vector<std::string> collect_executable_paths() const;
+    [[nodiscard]] TrafficHistory export_dto(
+        const std::vector<std::string>& excluded_programs) const;
 
     [[nodiscard]] bool is_dirty() const noexcept;
 
@@ -77,8 +68,7 @@ class TrafficHistoryStore {
     LocalDateProvider date_provider_;
     std::string active_collector_instance_id_;
     std::unordered_map<std::string, AppCumulativeBaseline> session_baselines_;
-    // date ("YYYY-MM-DD") -> (normalized_app_key -> entry)
-    std::map<std::string, std::map<std::string, bridge::TrafficHistoryAppEntryDto>> days_;
+    std::map<std::string, std::map<std::string, TrafficHistoryAppEntry>> days_;
     bool dirty_{false};
 };
 
